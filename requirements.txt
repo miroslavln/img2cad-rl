@@ -1,0 +1,9 @@
+cadquery
+trimesh
+scipy
+numpy
+pillow
+matplotlib
+datasets
+huggingface_hub
+mcp
