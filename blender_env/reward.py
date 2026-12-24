@@ -103,11 +103,20 @@ def compute_exposure_score(img: Image.Image) -> tuple[float, float, float]:
 
 
 def compute_image_similarity(render_img: Image.Image, target_img: Image.Image, size: int = 256) -> tuple[float, float, float]:
-    """Compute perceptual image alignment (windowed SSIM + Sobel structure similarity + color histogram cosine)."""
+    """Compute foreground-weighted perceptual image alignment (SSIM + Sobel silhouette + foreground RGB color)."""
     a = np.asarray(render_img.convert("RGB").resize((size, size), Image.Resampling.BILINEAR), dtype=np.float64) / 255.0
     b = np.asarray(target_img.convert("RGB").resize((size, size), Image.Resampling.BILINEAR), dtype=np.float64) / 255.0
 
-    # 1. Windowed luminance + chroma SSIM
+    # Build a target foreground weight mask so matching flat gray floor/sky alone cannot inflate visual score
+    bg_rgb = np.median(b.reshape(-1, 3), axis=0)
+    fg_dist = np.linalg.norm(b - bg_rgb, axis=-1)
+    lum_b = 0.2126 * b[..., 0] + 0.7152 * b[..., 1] + 0.0722 * b[..., 2]
+    gb = np.hypot(np.gradient(lum_b, axis=0), np.gradient(lum_b, axis=1))
+    fg_mask = (fg_dist > 0.08) | (gb > 0.025)
+    weights = np.where(fg_mask, 5.0, 1.0)
+    weights = weights / np.mean(weights)
+
+    # 1. Foreground-weighted luminance + chroma SSIM
     c1, c2 = 0.01**2, 0.03**2
     ssim_channels = []
     for ch in range(3):
@@ -119,30 +128,71 @@ def compute_image_similarity(render_img: Image.Image, target_img: Image.Image, s
         sig_xy = uniform_filter(x * y, size=11) - mu_x * mu_y
         num = (2.0 * mu_x * mu_y + c1) * (2.0 * sig_xy + c2)
         den = (mu_x * mu_x + mu_y * mu_y + c1) * (sig_x2 + sig_y2 + c2)
-        ssim_channels.append(float(np.mean(num / den)))
-    r_ssim = float(np.clip(0.5 * (np.mean(ssim_channels) + 1.0) if np.mean(ssim_channels) < 0 else np.mean(ssim_channels), 0.0, 1.0))
+        ssim_map = num / den
+        ssim_channels.append(float(np.mean(ssim_map * weights)))
+    mean_ssim = float(np.mean(ssim_channels))
+    r_ssim = float(np.clip(0.5 * (mean_ssim + 1.0) if mean_ssim < 0 else mean_ssim, 0.0, 1.0))
 
     # 2. Gradient / silhouette edge map cosine similarity (captures 3D layout & geometry silhouettes)
     lum_a = 0.2126 * a[..., 0] + 0.7152 * a[..., 1] + 0.0722 * a[..., 2]
-    lum_b = 0.2126 * b[..., 0] + 0.7152 * b[..., 1] + 0.0722 * b[..., 2]
     ga = np.hypot(np.gradient(lum_a, axis=0), np.gradient(lum_a, axis=1))
-    gb = np.hypot(np.gradient(lum_b, axis=0), np.gradient(lum_b, axis=1))
     # Downsample edge energy to 32x32 spatial grid for slight camera/jitter tolerance
     ga_grid = ga.reshape(32, size // 32, 32, size // 32).mean(axis=(1, 3)).ravel()
     gb_grid = gb.reshape(32, size // 32, 32, size // 32).mean(axis=(1, 3)).ravel()
     denom = float(np.linalg.norm(ga_grid) * np.linalg.norm(gb_grid))
     r_edge = float(np.clip(np.dot(ga_grid, gb_grid) / denom, 0.0, 1.0)) if denom > 1e-8 else 0.0
 
-    # 3. Spatial 4x4 RGB color distribution similarity
-    ca_grid = a.reshape(4, size // 4, 4, size // 4, 3).mean(axis=(1, 3)).ravel()
-    cb_grid = b.reshape(4, size // 4, 4, size // 4, 3).mean(axis=(1, 3)).ravel()
-    # Sharpen SSIM (`ssim^2.5`) so matching empty background sky alone doesn't hand out 0.85 free credit
-    r_ssim_sharp = float(r_ssim**2.5)
-    c_err = float(np.mean(np.abs(ca_grid - cb_grid)))
-    r_color = float(np.exp(-5.0 * c_err))
+    # 3. Foreground-weighted spatial RGB color similarity
+    pixel_err = np.mean(np.abs(a - b), axis=-1)
+    fg_color_err = float(np.mean(pixel_err * weights))
+    r_color = float(np.exp(-7.0 * fg_color_err))
 
-    total_vis = float(np.clip(0.40 * r_ssim_sharp + 0.40 * r_edge + 0.20 * r_color, 0.0, 1.0))
+    # Sharpen SSIM (`ssim^3.0`) so matching empty background alone yields low credit
+    r_ssim_sharp = float(r_ssim**3.0)
+    total_vis = float(np.clip(0.35 * r_ssim_sharp + 0.40 * r_edge + 0.25 * r_color, 0.0, 1.0))
     return total_vis, r_ssim, r_edge
+
+
+def _get_clip_model(clip_model_id: str = "openai/clip-vit-base-patch32") -> tuple[Any, Any, str]:
+    import torch
+    from transformers import CLIPModel, CLIPProcessor
+
+    if clip_model_id not in _CLIP_CACHE:
+        proc = CLIPProcessor.from_pretrained(clip_model_id)
+        mdl = CLIPModel.from_pretrained(clip_model_id)
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        mdl = mdl.to(device)
+        mdl.eval()
+        _CLIP_CACHE[clip_model_id] = (proc, mdl, device)
+    return _CLIP_CACHE[clip_model_id]
+
+
+def compute_clip_image_similarity(
+    render_img: Image.Image,
+    target_img: Image.Image,
+    clip_model_id: str = "openai/clip-vit-base-patch32",
+) -> Optional[float]:
+    """Compute CLIP image-to-image perceptual cosine similarity between rendered and target PNG in [0, 1]."""
+    try:
+        import torch
+
+        proc, mdl, device = _get_clip_model(clip_model_id)
+        inputs = proc(
+            images=[render_img.convert("RGB"), target_img.convert("RGB")],
+            return_tensors="pt",
+        )
+        pixel_values = inputs["pixel_values"].to(device)
+        with torch.inference_mode():
+            feats = mdl.get_image_features(pixel_values=pixel_values)
+            if not isinstance(feats, torch.Tensor):
+                feats = getattr(feats, "pooler_output", feats[0])
+            feats = feats / feats.norm(dim=-1, keepdim=True).clamp(min=1e-6)
+            cos = float((feats[0] * feats[1]).sum().item())
+        # Map typical same-domain CLIP img2img cosine [0.55, 1.0] -> sharpened [0, 1]
+        norm = float(np.clip((cos - 0.55) / 0.45, 0.0, 1.0))
+        return float(norm**1.5)
+    except Exception:
+        return None
 
 
 def compute_optional_clip_score(
@@ -154,16 +204,10 @@ def compute_optional_clip_score(
     if not prompt.strip():
         return None
     import torch
-    from transformers import CLIPModel, CLIPProcessor
 
-    if clip_model_id not in _CLIP_CACHE:
-        proc = CLIPProcessor.from_pretrained(clip_model_id)
-        mdl = CLIPModel.from_pretrained(clip_model_id)
-        mdl.eval()
-        _CLIP_CACHE[clip_model_id] = (proc, mdl)
-
-    proc, mdl = _CLIP_CACHE[clip_model_id]
+    proc, mdl, device = _get_clip_model(clip_model_id)
     inputs = proc(text=[prompt], images=[render_img.convert("RGB")], return_tensors="pt", padding=True, truncation=True)
+    inputs = {k: v.to(device) for k, v in inputs.items()}
     with torch.inference_mode():
         out = mdl(**inputs)
         cos = float(out.logits_per_image[0, 0].item() / 100.0)
@@ -176,6 +220,7 @@ def evaluate_blender_scene_result(
     spec: Optional[BlenderSceneSpec] = None,
     render_image: Optional[Image.Image] = None,
     use_clip: bool = False,
+    use_image_embed: bool = True,
 ) -> BlenderRewardBreakdown:
     """Compute anti-reward-hacking total reward in [0, 1] from a `BlenderSceneResult` + rendered image."""
     spec = spec or BlenderSceneSpec()
@@ -223,13 +268,17 @@ def evaluate_blender_scene_result(
     r_cam_framing = 0.35 * scene_res.camera_visible_ratio + 0.65 * scene_res.camera_unoccluded_ratio
     r_camera_light = 0.55 * r_cam_framing + 0.45 * r_exposure
 
-    # Gate 4: Visual / Perceptual & Semantic Alignment (0.30)
+    # Gate 4: Visual / Perceptual & Image-to-Image Alignment (0.40)
     r_ssim = 0.0
     r_edge = 0.0
     visual_terms: list[float] = []
     if img is not None and spec.target_image is not None:
         r_img_sim, r_ssim, r_edge = compute_image_similarity(img, spec.target_image)
         visual_terms.append(r_img_sim)
+        if use_image_embed:
+            clip_img_sim = compute_clip_image_similarity(img, spec.target_image)
+            if clip_img_sim is not None:
+                visual_terms.append(clip_img_sim)
     if use_clip and img is not None and spec.prompt:
         clip_s = compute_optional_clip_score(img, spec.prompt)
         if clip_s is not None:
@@ -251,8 +300,12 @@ def evaluate_blender_scene_result(
     occlusion_guard = 0.35 + 0.65 * min(1.0, (0.3 * scene_res.camera_visible_ratio + 0.7 * scene_res.camera_unoccluded_ratio) / 0.50)
     completeness_guard = 0.55 + 0.45 * float(np.clip(r_completeness, 0.0, 1.0))
 
-    raw_total = 0.30 * r_physics + 0.20 * r_completeness + 0.20 * r_camera_light + 0.30 * r_visual
+    raw_total = 0.25 * r_physics + 0.15 * r_completeness + 0.20 * r_camera_light + 0.40 * r_visual
     total = float(np.clip(raw_total * physics_guard * exposure_guard * occlusion_guard * completeness_guard, 0.0, 1.0))
+
+    # Hard lighting gate: prevent GRPO from reward-hacking by omitting/commenting out lighting & rendering pitch black
+    if scene_res.light_count == 0 and not scene_res.has_world_lighting:
+        total = min(total, 0.02)
 
     return BlenderRewardBreakdown(
         total=total,

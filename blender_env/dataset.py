@@ -31,6 +31,24 @@ Rules:
 5. Keep the script clean and complete (no prose outside the ```python ... ``` block), always include world/sun lighting and camera setup, and always close the final ``` fence.
 """
 
+def _inline_light_cam(
+    sky: tuple[float, float, float] = (0.44, 0.48, 0.56),
+    sun_e: float = 4.0,
+    cam_loc: tuple[float, float, float] = (4.4, -4.6, 3.1),
+    target: tuple[float, float, float] = (0.0, 0.0, 0.85),
+) -> str:
+    """Emit inline world, sun, and camera setup at the top of a scene (no dead-code function wrapper)."""
+    return (
+        f'w = bpy.data.worlds.new("RLWorld"); bpy.context.scene.world = w; w.use_nodes = True\n'
+        f'bg = w.node_tree.nodes["Background"]; bg.inputs["Color"].default_value = (*{sky}, 1.0); bg.inputs["Strength"].default_value = 0.95\n'
+        f'sd = bpy.data.lights.new("KeySun", type="SUN"); sd.energy = {sun_e}\n'
+        f'so = bpy.data.objects.new("KeySun", sd); bpy.context.scene.collection.objects.link(so); so.rotation_euler = (math.radians(50), math.radians(14), math.radians(32))\n'
+        f'cd = bpy.data.cameras.new("SceneCam"); cd.lens = 42\n'
+        f'co = bpy.data.objects.new("SceneCam", cd); bpy.context.scene.collection.objects.link(co); co.location = {cam_loc}\n'
+        f'co.rotation_euler = (Vector({target}) - co.location).to_track_quat("-Z", "Y").to_euler(); bpy.context.scene.camera = co\n'
+    )
+
+
 _SEED_HELPER = """import bpy, math
 from mathutils import Vector
 
@@ -64,26 +82,6 @@ def add_sphere(name, loc, radius, mat):
     bpy.ops.object.shade_smooth()
     o.data.materials.append(mat)
     return o
-
-def setup_light_cam(sky=(0.44, 0.48, 0.56), sun_e=4.0, cam_loc=(4.4, -4.6, 3.1), target=(0.0, 0.0, 0.85)):
-    w = bpy.data.worlds.new("RLWorld")
-    bpy.context.scene.world = w
-    w.use_nodes = True
-    bg = w.node_tree.nodes["Background"]
-    bg.inputs["Color"].default_value = (*sky, 1.0)
-    bg.inputs["Strength"].default_value = 0.95
-    sd = bpy.data.lights.new("KeySun", type="SUN")
-    sd.energy = sun_e
-    so = bpy.data.objects.new("KeySun", sd)
-    bpy.context.scene.collection.objects.link(so)
-    so.rotation_euler = (math.radians(50), math.radians(14), math.radians(32))
-    cd = bpy.data.cameras.new("SceneCam")
-    cd.lens = 42
-    co = bpy.data.objects.new("SceneCam", cd)
-    bpy.context.scene.collection.objects.link(co)
-    co.location = cam_loc
-    co.rotation_euler = (Vector(target) - co.location).to_track_quat("-Z", "Y").to_euler()
-    bpy.context.scene.camera = co
 """
 
 PROCEDURAL_BLENDER_SCENES: list[dict[str, Any]] = [
@@ -92,6 +90,8 @@ PROCEDURAL_BLENDER_SCENES: list[dict[str, Any]] = [
         "instruction": "Create a modern dining nook with a slate floor, plaster back wall, oak dining table, two teal chairs, and a brass centerpiece vase on the table.",
         "keywords": ["floor", "table", "chair", "vase"],
         "script": _SEED_HELPER
+        + "\n"
+        + _inline_light_cam()
         + """
 add_box("SlateFloor", (0, 0, -0.05), (7.0, 7.0, 0.10), make_mat("FloorMat", (0.20, 0.22, 0.25), roughness=0.6))
 add_box("PlasterWall", (0, 2.2, 1.4), (7.0, 0.16, 2.8), make_mat("WallMat", (0.78, 0.77, 0.73), roughness=0.75))
@@ -100,7 +100,6 @@ chair_m = make_mat("TealChairMat", (0.14, 0.44, 0.52), roughness=0.65)
 add_box("ChairLeft", (-1.15, 0, 0.26), (0.52, 0.52, 0.52), chair_m)
 add_box("ChairRight", (1.15, 0, 0.26), (0.52, 0.52, 0.52), chair_m)
 add_sphere("BrassVase", (0, 0, 0.98), 0.20, make_mat("BrassMat", (0.90, 0.68, 0.22), metallic=0.92, roughness=0.16))
-setup_light_cam()
 """,
     },
     {
@@ -108,6 +107,8 @@ setup_light_cam()
         "instruction": "Build a stone courtyard monument with two limestone pillars supporting an overhead arch lintel, and a granite plinth holding a metallic bronze orb.",
         "keywords": ["floor", "pillar", "lintel", "plinth", "orb"],
         "script": _SEED_HELPER
+        + "\n"
+        + _inline_light_cam(sky=(0.48, 0.58, 0.72), sun_e=4.5, cam_loc=(4.6, -4.8, 3.2), target=(0.0, 0.0, 1.1))
         + """
 stone = make_mat("LimestoneMat", (0.72, 0.70, 0.65), roughness=0.7)
 add_box("CourtyardFloor", (0, 0, -0.05), (8.0, 8.0, 0.10), make_mat("PlazaMat", (0.28, 0.30, 0.27), roughness=0.8))
@@ -116,7 +117,6 @@ add_cyl("RightPillar", (1.15, 0.4, 1.1), 0.24, 2.2, stone)
 add_box("ArchLintel", (0.0, 0.4, 2.38), (2.95, 0.58, 0.36), stone)
 add_cyl("GranitePlinth", (0.0, -0.45, 0.35), 0.45, 0.70, make_mat("GraniteMat", (0.35, 0.36, 0.40), roughness=0.4))
 add_sphere("BronzeOrb", (0.0, -0.45, 1.04), 0.34, make_mat("BronzeMat", (0.82, 0.52, 0.20), metallic=0.90, roughness=0.18))
-setup_light_cam(sky=(0.48, 0.58, 0.72), sun_e=4.5, cam_loc=(4.6, -4.8, 3.2), target=(0.0, 0.0, 1.1))
 """,
     },
     {
@@ -124,6 +124,8 @@ setup_light_cam(sky=(0.48, 0.58, 0.72), sun_e=4.5, cam_loc=(4.6, -4.8, 3.2), tar
         "instruction": "Create a museum gallery floor with three stepped white cylindrical pedestals supporting cobalt, gold, and terracotta spherical sculptures.",
         "keywords": ["floor", "pedestal", "gold", "cobalt", "terracotta"],
         "script": _SEED_HELPER
+        + "\n"
+        + _inline_light_cam(cam_loc=(3.9, -4.4, 2.7), target=(0.0, 0.0, 0.95))
         + """
 ped = make_mat("WhitePedestalMat", (0.84, 0.84, 0.82), roughness=0.3)
 add_box("GalleryFloor", (0, 0, -0.05), (8.0, 8.0, 0.10), make_mat("GalleryFloorMat", (0.16, 0.17, 0.20), roughness=0.5))
@@ -133,7 +135,6 @@ add_cyl("PedestalRight", (1.2, 0.15, 0.25), 0.42, 0.50, ped)
 add_sphere("CobaltSculpt", (-1.2, 0.15, 0.98), 0.28, make_mat("CobaltMat", (0.16, 0.42, 0.86), metallic=0.35, roughness=0.18))
 add_sphere("GoldSculpt", (0.0, 0.0, 1.44), 0.34, make_mat("GoldMat", (0.95, 0.74, 0.24), metallic=0.95, roughness=0.12))
 add_sphere("TerracottaSculpt", (1.2, 0.15, 0.76), 0.26, make_mat("TerracottaMat", (0.76, 0.34, 0.22), roughness=0.55))
-setup_light_cam(cam_loc=(3.9, -4.4, 2.7), target=(0.0, 0.0, 0.95))
 """,
     },
     {
@@ -141,6 +142,8 @@ setup_light_cam(cam_loc=(3.9, -4.4, 2.7), target=(0.0, 0.0, 0.95))
         "instruction": "Design a cozy living room lounge with hardwood floor, sofa seat and backrest, low walnut coffee table, and standing floor lamp beside the sofa.",
         "keywords": ["floor", "sofa", "table", "lamp"],
         "script": _SEED_HELPER
+        + "\n"
+        + _inline_light_cam(cam_loc=(4.2, -4.2, 3.0), target=(0.2, 0.5, 0.65))
         + """
 sofa_m = make_mat("NavySofaMat", (0.15, 0.24, 0.42), roughness=0.72)
 wood_m = make_mat("WalnutMat", (0.36, 0.22, 0.12), roughness=0.35)
@@ -151,7 +154,6 @@ add_box("CoffeeTable", (0.0, -0.15, 0.20), (1.3, 0.65, 0.40), wood_m)
 add_cyl("LampBase", (1.55, 1.15, 0.04), 0.22, 0.08, make_mat("BrassLampMat", (0.85, 0.68, 0.24), metallic=0.9, roughness=0.2))
 add_cyl("LampPole", (1.55, 1.15, 0.83), 0.04, 1.50, make_mat("PoleMat", (0.85, 0.68, 0.24), metallic=0.9, roughness=0.2))
 add_cyl("LampShade", (1.55, 1.15, 1.76), 0.28, 0.36, make_mat("CreamShadeMat", (0.94, 0.90, 0.78), roughness=0.6))
-setup_light_cam(cam_loc=(4.2, -4.2, 3.0), target=(0.2, 0.5, 0.65))
 """,
     },
     {
@@ -159,6 +161,8 @@ setup_light_cam(cam_loc=(4.2, -4.2, 3.0), target=(0.2, 0.5, 0.65))
         "instruction": "Create an outdoor zen garden with moss ground, stepping stone slab, wooden garden bench, stacked stone lantern, and decorative boulder.",
         "keywords": ["ground", "stone", "bench", "lantern"],
         "script": _SEED_HELPER
+        + "\n"
+        + _inline_light_cam(sky=(0.52, 0.64, 0.76), sun_e=4.2, cam_loc=(4.3, -4.5, 3.1), target=(0.1, 0.0, 0.55))
         + """
 stone_m = make_mat("GraniteStoneMat", (0.52, 0.53, 0.50), roughness=0.78)
 add_box("MossGround", (0, 0, -0.05), (8.0, 8.0, 0.10), make_mat("MossMat", (0.22, 0.34, 0.18), roughness=0.88))
@@ -167,7 +171,6 @@ add_box("WoodenBench", (-0.9, 0.65, 0.24), (1.5, 0.48, 0.48), make_mat("CedarWoo
 add_cyl("LanternBase", (1.1, 0.55, 0.35), 0.26, 0.70, stone_m)
 add_box("LanternBox", (1.1, 0.55, 0.90), (0.38, 0.38, 0.40), make_mat("WarmLanternMat", (0.88, 0.78, 0.55), roughness=0.4))
 add_sphere("GardenBoulder", (0.95, -0.75, 0.32), 0.32, stone_m)
-setup_light_cam(sky=(0.52, 0.64, 0.76), sun_e=4.2, cam_loc=(4.3, -4.5, 3.1), target=(0.1, 0.0, 0.55))
 """,
     },
     {
@@ -175,13 +178,14 @@ setup_light_cam(sky=(0.52, 0.64, 0.76), sun_e=4.2, cam_loc=(4.3, -4.5, 3.1), tar
         "instruction": "Build a garage workshop corner with concrete floor, back wall, sturdy wooden workbench table, red metal toolbox on the bench, and steel anvil block.",
         "keywords": ["floor", "wall", "workbench", "toolbox"],
         "script": _SEED_HELPER
+        + "\n"
+        + _inline_light_cam(cam_loc=(3.8, -3.9, 2.8), target=(0.0, 0.8, 0.85))
         + """
 add_box("ConcreteFloor", (0, 0, -0.05), (7.0, 7.0, 0.10), make_mat("ConcreteMat", (0.30, 0.31, 0.33), roughness=0.75))
 add_box("WorkshopWall", (0, 1.8, 1.4), (7.0, 0.16, 2.8), make_mat("BrickWallMat", (0.48, 0.46, 0.44), roughness=0.8))
 add_box("WorkbenchBase", (0.0, 0.95, 0.42), (2.2, 0.85, 0.84), make_mat("MapleBenchMat", (0.64, 0.46, 0.24), roughness=0.45))
 add_box("RedToolbox", (-0.55, 0.95, 1.00), (0.62, 0.34, 0.32), make_mat("RedEnamelMat", (0.78, 0.14, 0.14), metallic=0.45, roughness=0.25))
 add_box("SteelAnvil", (0.55, 0.95, 0.96), (0.44, 0.28, 0.24), make_mat("SteelMat", (0.38, 0.40, 0.44), metallic=0.88, roughness=0.28))
-setup_light_cam(cam_loc=(3.8, -3.9, 2.8), target=(0.0, 0.8, 0.85))
 """,
     },
 ]
@@ -327,6 +331,8 @@ def generate_procedural_blender_scenes(num_variations: int = 24, seed: int = 42)
             cx = round(tw / 2.0 + 0.42, 2)
             script = (
                 _SEED_HELPER
+                + "\n"
+                + _inline_light_cam(sky=sky_rgb, sun_e=sun_e, cam_loc=(cam_x, cam_y, cam_z), target=(0.0, 0.0, 0.8))
                 + f"""
 add_box("RoomFloor", (0, 0, -0.05), (7.5, 7.5, 0.10), make_mat("FloorMat", {fl_rgb}, roughness={fl_rough}))
 add_box("BackWall", (0, 2.2, 1.4), (7.5, 0.16, 2.8), make_mat("WallMat", (0.78, 0.76, 0.72), roughness=0.75))
@@ -335,7 +341,6 @@ chair_m = make_mat("ChairMat", {c_rgb}, metallic={c_met}, roughness={c_rough})
 add_box("ChairLeft", ({-cx}, 0, 0.26), (0.50, 0.50, 0.52), chair_m)
 add_box("ChairRight", ({cx}, 0, 0.26), (0.50, 0.50, 0.52), chair_m)
 add_sphere("CenterVase", (0, 0, {th + vr:.3f}), {vr}, make_mat("VaseMat", {v_rgb}, metallic={v_met}, roughness={v_rough}))
-setup_light_cam(sky={sky_rgb}, sun_e={sun_e}, cam_loc=({cam_x}, {cam_y}, {cam_z}), target=(0.0, 0.0, 0.8))
 """
             )
             instruction = (
@@ -357,6 +362,8 @@ setup_light_cam(sky={sky_rgb}, sun_e={sun_e}, cam_loc=({cam_x}, {cam_y}, {cam_z}
             s3_name, s3_rgb, s3_met, s3_rough = rng.choice(fabrics + metals)
             script = (
                 _SEED_HELPER
+                + "\n"
+                + _inline_light_cam(sky=sky_rgb, sun_e=sun_e, cam_loc=(cam_x, cam_y, cam_z), target=(0.0, 0.0, 0.9))
                 + f"""
 ped = make_mat("PedestalMat", {p_rgb}, metallic={p_met}, roughness={p_rough})
 add_box("GalleryFloor", (0, 0, -0.05), (8.0, 8.0, 0.10), make_mat("FloorMat", {fl_rgb}, roughness={fl_rough}))
@@ -366,7 +373,6 @@ add_cyl("PedestalRight", (1.25, 0.15, {h3 / 2.0:.3f}), 0.40, {h3}, ped)
 add_sphere("SculptLeft", (-1.25, 0.15, {h1 + r1:.3f}), {r1}, make_mat("LeftMat", {s1_rgb}, metallic={s1_met}, roughness={s1_rough}))
 add_sphere("SculptCenter", (0.0, 0.0, {h2 + r2:.3f}), {r2}, make_mat("CenterMat", {s2_rgb}, metallic={s2_met}, roughness={s2_rough}))
 add_sphere("SculptRight", (1.25, 0.15, {h3 + r3:.3f}), {r3}, make_mat("RightMat", {s3_rgb}, metallic={s3_met}, roughness={s3_rough}))
-setup_light_cam(sky={sky_rgb}, sun_e={sun_e}, cam_loc=({cam_x}, {cam_y}, {cam_z}), target=(0.0, 0.0, 0.9))
 """
             )
             instruction = (
@@ -385,6 +391,8 @@ setup_light_cam(sky={sky_rgb}, sun_e={sun_e}, cam_loc=({cam_x}, {cam_y}, {cam_z}
             ob_name, ob_rgb, ob_met, ob_rough = rng.choice(metals)
             script = (
                 _SEED_HELPER
+                + "\n"
+                + _inline_light_cam(sky=sky_rgb, sun_e=sun_e, cam_loc=(cam_x, cam_y, cam_z), target=(0.0, 0.0, 1.05))
                 + f"""
 stone = make_mat("StoneMat", {st_rgb}, metallic={st_met}, roughness={st_rough})
 add_box("CourtyardFloor", (0, 0, -0.05), (8.0, 8.0, 0.10), make_mat("FloorMat", {fl_rgb}, roughness={fl_rough}))
@@ -393,7 +401,6 @@ add_cyl("RightPillar", ({span}, 0.45, {ph / 2.0:.3f}), 0.24, {ph}, stone)
 add_box("ArchLintel", (0.0, 0.45, {ph + 0.18:.3f}), ({round(span * 2.0 + 0.65, 2)}, 0.56, 0.36), stone)
 add_cyl("CenterPlinth", (0.0, -0.45, {plinth_h / 2.0:.3f}), 0.44, {plinth_h}, make_mat("PlinthMat", {pl_rgb}, metallic={pl_met}, roughness={pl_rough}))
 add_sphere("MonumentOrb", (0.0, -0.45, {plinth_h + orb_r:.3f}), {orb_r}, make_mat("OrbMat", {ob_rgb}, metallic={ob_met}, roughness={ob_rough}))
-setup_light_cam(sky={sky_rgb}, sun_e={sun_e}, cam_loc=({cam_x}, {cam_y}, {cam_z}), target=(0.0, 0.0, 1.05))
 """
             )
             instruction = (
@@ -409,6 +416,8 @@ setup_light_cam(sky={sky_rgb}, sun_e={sun_e}, cam_loc=({cam_x}, {cam_y}, {cam_z}
             sw = round(rng.uniform(1.9, 2.4), 2)
             script = (
                 _SEED_HELPER
+                + "\n"
+                + _inline_light_cam(sky=sky_rgb, sun_e=sun_e, cam_loc=(cam_x, cam_y, cam_z), target=(0.2, 0.5, 0.65))
                 + f"""
 sofa_m = make_mat("SofaMat", {sf_rgb}, metallic={sf_met}, roughness={sf_rough})
 lamp_m = make_mat("LampMetalMat", {lp_rgb}, metallic={lp_met}, roughness={lp_rough})
@@ -419,7 +428,6 @@ add_box("CoffeeTable", (0.0, -0.15, 0.20), (1.3, 0.65, 0.40), make_mat("TableMat
 add_cyl("LampBase", ({round(sw / 2.0 + 0.45, 2)}, 1.15, 0.04), 0.22, 0.08, lamp_m)
 add_cyl("LampPole", ({round(sw / 2.0 + 0.45, 2)}, 1.15, 0.83), 0.04, 1.50, lamp_m)
 add_cyl("LampShade", ({round(sw / 2.0 + 0.45, 2)}, 1.15, 1.76), 0.28, 0.36, make_mat("ShadeMat", (0.94, 0.90, 0.80), roughness=0.6))
-setup_light_cam(sky={sky_rgb}, sun_e={sun_e}, cam_loc=({cam_x}, {cam_y}, {cam_z}), target=(0.2, 0.5, 0.65))
 """
             )
             instruction = (
