@@ -1,0 +1,61 @@
+[
+  {
+    "scene_id": "modern_dining_room",
+    "image": "modern_dining_room.png",
+    "prompt": "Modern minimalist dining room with dark slate tile floor, warm plaster back wall, central oak dining table, two flanking teal upholstered chairs, and a polished brass vase.",
+    "min_objects": 6,
+    "min_materials": 4,
+    "required_keywords": [
+      "floor",
+      "wall",
+      "table",
+      "chair",
+      "vase"
+    ],
+    "baseline_script": "import scene_lib as sl\n\nsl.set_hdri(\"brown_photostudio_02\", strength=1.1, sun_energy=3.2)\nsl.set_camera(location=(3.8, -4.1, 2.3), target=(0.0, 0.1, 0.85), lens=40)\n\nm_floor = sl.pbr_mat(\"SlateFloorMat\", color=(0.18, 0.20, 0.23), roughness=0.55, polyhaven_tex=\"concrete_floor_02\", uv_scale=1.5)\nm_wall = sl.pbr_mat(\"PlasterWallMat\", color=(0.82, 0.79, 0.74), roughness=0.78, polyhaven_tex=\"plastered_wall\", uv_scale=1.2)\nm_oak = sl.pbr_mat(\"OakTableMat\", color=(0.56, 0.36, 0.19), roughness=0.38, polyhaven_tex=\"wood_floor_deck\", uv_scale=2.0)\nm_teal = sl.pbr_mat(\"TealChairMat\", color=(0.12, 0.40, 0.46), roughness=0.72, polyhaven_tex=\"fabric_pattern_07\", uv_scale=3.0)\nm_leg = sl.pbr_mat(\"DarkLegMat\", color=(0.18, 0.14, 0.10), roughness=0.42)\nm_brass = sl.pbr_mat(\"BrassVaseMat\", color=(0.90, 0.68, 0.22), metallic=0.94, roughness=0.14)\n\nsl.add_floor(\"SlateFloor\", size=(8.0, 8.0), mat=m_floor)\nsl.add_wall(\"PlasterWall\", xy=(0.0, 2.2), width=8.0, height=3.2, mat=m_wall)\nz_top = sl.add_table(\"OakDiningTable\", xy=(0.0, 0.0), size=(1.65, 0.95, 0.78), top_mat=m_oak, leg_mat=m_oak)\nsl.add_chair(\"TealChairLeft\", xy=(-1.18, 0.0), rot_z_deg=-90, seat_mat=m_teal, leg_mat=m_leg)\nsl.add_chair(\"TealChairRight\", xy=(1.18, 0.0), rot_z_deg=90, seat_mat=m_teal, leg_mat=m_leg)\nsl.place_polyhaven_model(\n    \"brass_vase_01\",\n    name=\"BrassCenterpieceVase\",\n    xy=(0.0, 0.0),\n    z_base=z_top,\n    target_height=0.36,\n    fallback_fn=lambda: sl.add_sphere(\"BrassCenterpieceVase\", xy=(0.0, 0.0), radius=0.18, z_base=z_top, mat=m_brass),\n)\n"
+  },
+  {
+    "scene_id": "stone_courtyard_arch",
+    "image": "stone_courtyard_arch.png",
+    "prompt": "Sunlit limestone courtyard monument with stone plaza floor, two tall cylindrical limestone pillars supporting a rectangular stone lintel arch, and a dark granite cylindrical plinth holding a polished bronze sphere.",
+    "min_objects": 6,
+    "min_materials": 4,
+    "required_keywords": [
+      "floor",
+      "pillar",
+      "lintel",
+      "plinth",
+      "bronze"
+    ],
+    "baseline_script": "import scene_lib as sl\n\nsl.set_hdri(\"kloofendal_48d_partly_cloudy_puresky\", strength=1.0, sun_energy=4.5, sun_rot_deg=(46, 12, 36))\nsl.set_camera(location=(4.4, -4.6, 2.5), target=(0.0, 0.1, 1.15), lens=42)\n\nm_plaza = sl.pbr_mat(\"CourtyardFloorMat\", color=(0.54, 0.52, 0.47), roughness=0.78, polyhaven_tex=\"concrete_floor_02\", uv_scale=1.2)\nm_stone = sl.pbr_mat(\"LimestoneArchMat\", color=(0.78, 0.74, 0.66), roughness=0.72, polyhaven_tex=\"limestone_wall\", uv_scale=1.5)\nm_granite = sl.pbr_mat(\"GranitePlinthMat\", color=(0.26, 0.28, 0.31), roughness=0.42)\nm_bronze = sl.pbr_mat(\"BronzeOrbMat\", color=(0.82, 0.52, 0.22), metallic=0.92, roughness=0.16)\n\nsl.add_floor(\"CourtyardFloor\", size=(10.0, 10.0), mat=m_plaza)\nsl.add_arch(\"LimestoneArch\", xy=(0.0, 0.55), span=2.2, pillar_h=2.3, pillar_r=0.25, lintel_h=0.38, mat=m_stone)\nsl.add_cyl(\"GranitePlinth\", xy=(0.0, -0.55), radius=0.44, height=0.72, z_base=0.0, mat=m_granite)\nsl.add_sphere(\"BronzeSphere\", xy=(0.0, -0.55), radius=0.34, z_base=0.72, mat=m_bronze)\n"
+  },
+  {
+    "scene_id": "gallery_sculpture_hall",
+    "image": "gallery_sculpture_hall.png",
+    "prompt": "Contemporary art museum gallery with dark gray concrete floor and three stepped white cylindrical pedestals holding glossy cobalt blue, polished gold, and matte terracotta spherical sculptures.",
+    "min_objects": 7,
+    "min_materials": 5,
+    "required_keywords": [
+      "floor",
+      "pedestal",
+      "cobalt",
+      "gold",
+      "terracotta"
+    ],
+    "baseline_script": "import scene_lib as sl\n\nsl.set_hdri(\"studio_small_09\", strength=0.95, sun_energy=2.8)\nsl.set_camera(location=(3.7, -4.2, 2.2), target=(0.0, 0.0, 0.95), lens=44)\n\nm_floor = sl.pbr_mat(\"GalleryConcreteFloorMat\", color=(0.20, 0.21, 0.24), roughness=0.52, polyhaven_tex=\"concrete_floor_02\", uv_scale=1.4)\nm_wall = sl.pbr_mat(\"GalleryWallMat\", color=(0.86, 0.86, 0.84), roughness=0.75)\nm_ped = sl.pbr_mat(\"WhitePedestalMat\", color=(0.90, 0.90, 0.88), roughness=0.28)\nm_cobalt = sl.pbr_mat(\"CobaltMat\", color=(0.14, 0.38, 0.88), metallic=0.35, roughness=0.14)\nm_gold = sl.pbr_mat(\"GoldMat\", color=(0.95, 0.74, 0.22), metallic=0.96, roughness=0.10)\nm_clay = sl.pbr_mat(\"TerracottaMat\", color=(0.76, 0.34, 0.22), roughness=0.62)\n\nsl.add_floor(\"GalleryFloor\", size=(9.0, 9.0), mat=m_floor)\nsl.add_wall(\"GalleryWall\", xy=(0.0, 2.4), width=9.0, height=3.4, mat=m_wall)\nsl.add_cyl(\"PedestalLeft\", xy=(-1.2, 0.15), radius=0.40, height=0.72, z_base=0.0, mat=m_ped)\nsl.add_cyl(\"PedestalCenter\", xy=(0.0, 0.0), radius=0.46, height=1.12, z_base=0.0, mat=m_ped)\nsl.add_cyl(\"PedestalRight\", xy=(1.2, 0.15), radius=0.40, height=0.52, z_base=0.0, mat=m_ped)\nsl.add_sphere(\"CobaltSculpt\", xy=(-1.2, 0.15), radius=0.28, z_base=0.72, mat=m_cobalt)\nsl.add_sphere(\"GoldSculpt\", xy=(0.0, 0.0), radius=0.34, z_base=1.12, mat=m_gold)\nsl.add_sphere(\"TerracottaSculpt\", xy=(1.2, 0.15), radius=0.26, z_base=0.52, mat=m_clay)\n"
+  },
+  {
+    "scene_id": "cozy_living_lounge",
+    "image": "cozy_living_lounge.png",
+    "prompt": "Cozy modern living room with warm hardwood oak floor, navy blue fabric sofa against the back wall, low walnut wood coffee table in front, and a tall brushed brass standing floor lamp with cream fabric shade.",
+    "min_objects": 6,
+    "min_materials": 4,
+    "required_keywords": [
+      "floor",
+      "sofa",
+      "table",
+      "lamp"
+    ],
+    "baseline_script": "import scene_lib as sl\n\nsl.set_hdri(\"photo_studio_loft_hall\", strength=1.0, sun_energy=3.0)\nsl.set_camera(location=(4.0, -4.1, 2.3), target=(0.15, 0.45, 0.75), lens=40)\n\nm_floor = sl.pbr_mat(\"OakHardwoodFloorMat\", color=(0.50, 0.34, 0.20), roughness=0.45, polyhaven_tex=\"wood_floor_deck\", uv_scale=1.8)\nm_wall = sl.pbr_mat(\"WarmWallMat\", color=(0.84, 0.81, 0.76), roughness=0.76, polyhaven_tex=\"plastered_wall\", uv_scale=1.2)\nm_sofa = sl.pbr_mat(\"NavySofaMat\", color=(0.14, 0.22, 0.42), roughness=0.76, polyhaven_tex=\"fabric_pattern_07\", uv_scale=3.0)\nm_walnut = sl.pbr_mat(\"WalnutTableMat\", color=(0.34, 0.20, 0.11), roughness=0.34, polyhaven_tex=\"dark_wood\", uv_scale=2.0)\nm_brass = sl.pbr_mat(\"BrassLampMat\", color=(0.88, 0.68, 0.24), metallic=0.92, roughness=0.18)\nm_shade = sl.pbr_mat(\"CreamShadeMat\", color=(0.95, 0.91, 0.80), roughness=0.65)\n\nsl.add_floor(\"HardwoodFloor\", size=(8.5, 8.5), mat=m_floor)\nsl.add_wall(\"LoungeWall\", xy=(0.0, 2.1), width=8.5, height=3.2, mat=m_wall)\nsl.add_sofa(\"NavySofa\", xy=(0.0, 1.15), width=2.2, depth=0.88, seat_h=0.44, back_h=0.46, mat=m_sofa)\nsl.add_table(\"WalnutCoffeeTable\", xy=(0.0, -0.25), size=(1.35, 0.68, 0.42), top_thick=0.05, leg_w=0.05, top_mat=m_walnut, leg_mat=m_walnut)\nsl.add_floor_lamp(\"BrassFloorLamp\", xy=(1.55, 1.15), height=1.85, metal_mat=m_brass, shade_mat=m_shade)\n"
+  }
+]

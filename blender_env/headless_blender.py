@@ -104,12 +104,25 @@ _BLENDER_HARNESS_TEMPLATE = textwrap.dedent(
     import json
     import math
     from pathlib import Path
+    import sys
     import traceback
     import bpy
     from bpy_extras.object_utils import world_to_camera_view
     from mathutils import Vector
     from mathutils.bvhtree import BVHTree
     import bmesh
+
+    REPO_ROOT = __REPO_ROOT__
+    scene_lib = None
+    if REPO_ROOT:
+        _sl_path = Path(REPO_ROOT) / "blender_env" / "scene_lib.py"
+        if _sl_path.exists():
+            import importlib.util as _ilu
+            _spec = _ilu.spec_from_file_location("scene_lib", str(_sl_path))
+            if _spec and _spec.loader:
+                scene_lib = _ilu.module_from_spec(_spec)
+                sys.modules["scene_lib"] = scene_lib
+                _spec.loader.exec_module(scene_lib)
 
     OUT_RENDER = Path(__RENDER_PATH__)
     OUT_TOP_RENDER = __TOP_RENDER_PATH__
@@ -127,6 +140,9 @@ _BLENDER_HARNESS_TEMPLATE = textwrap.dedent(
     try:
         code = USER_SCRIPT.read_text(encoding="utf-8")
         ns = {"__builtins__": __builtins__, "bpy": bpy, "Vector": Vector, "math": math}
+        if scene_lib is not None:
+            ns["scene_lib"] = scene_lib
+            ns["sl"] = scene_lib
         exec(compile(code, "<blender_rl_agent>", "exec"), ns, ns)
 
         bpy.context.view_layer.update()
@@ -445,6 +461,7 @@ def execute_headless_blender(
             depth_str = str(depth_p)
 
         user_script.write_text(bpy_code, encoding="utf-8")
+        repo_root = str(Path(__file__).resolve().parent.parent)
         harness = (
             _BLENDER_HARNESS_TEMPLATE.replace("__RENDER_PATH__", repr(str(render_path)))
             .replace("__TOP_RENDER_PATH__", repr(top_str))
@@ -454,6 +471,7 @@ def execute_headless_blender(
             .replace("__RES_PX__", str(int(resolution)))
             .replace("__AUTO_LIGHT__", repr(bool(auto_light)))
             .replace("__USER_SCRIPT__", repr(str(user_script)))
+            .replace("__REPO_ROOT__", repr(repo_root))
         )
         harness_script.write_text(harness, encoding="utf-8")
 

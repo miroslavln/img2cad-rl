@@ -11,6 +11,7 @@ and unlit/blown-out renders are all strictly penalized:
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+import os
 from pathlib import Path
 import re
 from typing import Any, Optional, Sequence
@@ -305,7 +306,7 @@ def evaluate_blender_scene_result(
     if img is not None and spec.target_image is not None:
         r_img_sim, r_ssim, r_edge = compute_image_similarity(img, spec.target_image)
         visual_terms.append(r_img_sim)
-        if use_image_embed:
+        if use_image_embed and os.environ.get("BLENDER_NO_CLIP_EMBED", "0") != "1":
             clip_img_sim = compute_clip_image_similarity(img, spec.target_image)
             if clip_img_sim is not None:
                 visual_terms.append(clip_img_sim)
@@ -333,13 +334,21 @@ def evaluate_blender_scene_result(
     #   - Exposure guard: pitch-black / blown-out renders cannot bank 3D geometry credit
     #   - Occlusion guard: wall-blocked or off-frustum cameras cannot bank hidden geometry credit
     #   - Completeness guard: single-cube minimal hacks cannot bank high physics/background-sky credit
+    #   - Visual guard: shrinking objects or zooming camera out to cheat physics cannot beat a visually faithful render
     physics_guard = 0.30 + 0.70 * float(r_physics**1.6)
     exposure_guard = 0.25 + 0.75 * min(1.0, r_exposure / 0.35)
     occlusion_guard = 0.35 + 0.65 * min(1.0, (0.3 * scene_res.camera_visible_ratio + 0.7 * scene_res.camera_unoccluded_ratio) / 0.50)
     completeness_guard = 0.55 + 0.45 * float(np.clip(r_completeness, 0.0, 1.0))
+    visual_guard = 0.20 + 0.80 * float(np.clip(r_visual, 0.0, 1.0) ** 1.3)
 
     raw_total = 0.25 * r_physics + 0.15 * r_completeness + 0.20 * r_camera_light + 0.40 * r_visual
-    total = float(np.clip(raw_total * physics_guard * exposure_guard * occlusion_guard * completeness_guard, 0.0, 1.0))
+    total = float(
+        np.clip(
+            raw_total * physics_guard * exposure_guard * occlusion_guard * completeness_guard * visual_guard,
+            0.0,
+            1.0,
+        )
+    )
 
     # Hard lighting gate: prevent GRPO from reward-hacking by omitting/commenting out lighting & rendering pitch black
     if scene_res.light_count == 0 and not scene_res.has_world_lighting:
@@ -509,14 +518,26 @@ def trl_blender_format_reward_fn(
             text = str(comp)
         has_fence = bool(_CODE_BLOCK_RE.search(text))
         code = _extract_python_code(text)
-        has_import = "import bpy" in code
-        has_mesh_op = ("primitive_" in code) or ("bpy.data.meshes" in code) or ("bpy.ops.import_" in code)
-        has_mat = ("materials.new" in code) or ("Principled BSDF" in code) or ("diffuse_color" in code)
+        has_import = ("import bpy" in code) or ("import scene_lib" in code) or ("sl." in code)
+        has_mesh_op = (
+            ("primitive_" in code)
+            or ("bpy.data.meshes" in code)
+            or ("bpy.ops.import_" in code)
+            or ("sl.add_" in code)
+            or ("sl.place_polyhaven_model" in code)
+        )
+        has_mat = (
+            ("materials.new" in code)
+            or ("Principled BSDF" in code)
+            or ("diffuse_color" in code)
+            or ("sl.pbr_mat" in code)
+        )
         has_light = (
             ("lights.new" in code)
             or ("light_add" in code)
             or ("worlds.new" in code)
             or ("world.use_nodes" in code)
+            or ("sl.set_hdri" in code)
         )
         score = (
             (0.20 if has_fence else 0.0)

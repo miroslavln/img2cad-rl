@@ -41,18 +41,18 @@ def _generate_script(
     processor: Any,
     instruction: str,
     target_img: Image.Image,
-    max_new_tokens: int = 1280,
+    max_new_tokens: int = 768,
     image_only: bool = True,
 ) -> str:
     if image_only:
         user_text = (
-            "Reconstruct the 3D Blender scene shown in this target image using Python `bpy`. "
+            "Reconstruct the 3D Blender scene shown in the target image using `scene_lib` (`import scene_lib as sl`). "
             "Output a single ```python ... ``` block."
         )
     else:
         user_text = (
             f"Instruction: {instruction}\n\n"
-            "Reconstruct the 3D Blender scene shown in the target image and instruction using Python `bpy`. "
+            "Reconstruct the 3D Blender scene shown in the target image and instruction using `scene_lib` (`import scene_lib as sl`). "
             "Output a single ```python ... ``` block."
         )
     messages = [
