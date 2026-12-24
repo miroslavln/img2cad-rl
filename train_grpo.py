@@ -263,12 +263,20 @@ def create_unsloth_grpo_trainer(
 
     model, processor = FastVisionModel.from_pretrained(**load_kwargs)
 
-    # Cap vision tokens (~128-320 patches) to keep 10 GB VRAM comfortable across G rollouts
+    # Cap vision tokens (~128-320 patches) to keep 10 GB+ VRAM comfortable across G rollouts
     if hasattr(processor, "image_processor") and processor.image_processor is not None:
-        if hasattr(processor.image_processor, "min_pixels"):
-            processor.image_processor.min_pixels = 128 * 28 * 28
-        if hasattr(processor.image_processor, "max_pixels"):
-            processor.image_processor.max_pixels = 320 * 28 * 28
+        img_proc = processor.image_processor
+        if isinstance(getattr(img_proc, "size", None), dict) and (
+            "shortest_edge" in img_proc.size or "longest_edge" in img_proc.size
+        ):
+            img_proc.size["shortest_edge"] = 128 * 28 * 28
+            img_proc.size["longest_edge"] = 320 * 28 * 28
+        else:
+            for attr, val in (("min_pixels", 128 * 28 * 28), ("max_pixels", 320 * 28 * 28)):
+                try:
+                    setattr(img_proc, attr, val)
+                except AttributeError:
+                    pass
     if hasattr(processor, "tokenizer") and processor.tokenizer is not None:
         processor.tokenizer.padding_side = "left"
 

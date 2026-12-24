@@ -59,15 +59,15 @@ RUN (curl -fL --retry 3 "https://ftp.nluug.nl/pub/graphics/blender/release/Blend
 
 WORKDIR /workspace/img2cad-rl
 
-# Install Python RL, Unsloth, VLM, vLLM, CadQuery, and Vast.ai dependencies using `uv` for fast, exact solver resolution
-# (pair with `cuda_max_good>=13.0` when selecting Vast.ai hosts, which >90% of verified RTX 4090 / L40S hosts support).
+# Install Python RL, Unsloth, VLM, vLLM, CadQuery, and Vast.ai dependencies using `uv --upgrade`
+# so base /opt/conda torch 2.6 upgrades cleanly to matched torch 2.14 + vllm>=0.20 + trl 1.20 + unsloth 2026.12.
 COPY requirements.txt /workspace/img2cad-rl/requirements.txt
 RUN pip install --no-cache-dir uv && \
-    uv pip install --system --no-cache \
+    uv pip install --system --upgrade --no-cache \
         -r /workspace/img2cad-rl/requirements.txt \
         "cadquery>=2.7.0" \
         "jinja2>=3.1.6" \
-        "vllm>=0.7.3" \
+        "vllm>=0.20.0" \
         "unsloth>=2026.1.0" \
         "unsloth_zoo>=2026.1.0" \
         "vastai" \
