@@ -26,12 +26,11 @@ if "--unsloth" in sys.argv or "--use-unsloth" in sys.argv:
 
 from datasets import Dataset
 from PIL import Image
-import torch
 
-from cad_env.executor import execute_cadquery
-from cad_env.renderer import render_single_view
-from cad_env.vlm_agent import SYSTEM_PROMPT
-from grpo_reward_adapter import trl_cad_format_reward_fn, trl_grpo_3d_reward_fn
+try:
+    import torch
+except ImportError:  # pragma: no cover - allows `--validate-pipeline` in lightweight non-PyTorch envs
+    torch = None  # type: ignore[assignment]
 
 DEFAULT_HF_MODEL = "Qwen/Qwen2.5-VL-3B-Instruct"
 UNSLOTH_4BIT_MODEL_MAP: dict[str, str] = {
@@ -107,6 +106,9 @@ result = arm_x.union(arm_y).union(boss).cut(bore)
 
 
 def _make_record(part_id: str, img: Image.Image, code: str) -> dict[str, Any] | None:
+    from cad_env.executor import execute_cadquery
+    from cad_env.vlm_agent import SYSTEM_PROMPT
+
     build = execute_cadquery(code, timeout_s=10.0)
     if not build.ok or build.mesh is None or build.bbox_extents is None:
         return None
@@ -132,6 +134,7 @@ def _make_record(part_id: str, img: Image.Image, code: str) -> dict[str, Any] | 
         ],
         "gt_vertices": build.mesh.vertices.round(5).tolist(),
         "gt_faces": build.mesh.faces.tolist(),
+        "gt_code": code.strip(),
     }
 
 
@@ -141,6 +144,9 @@ def build_grpo_cad_dataset(
     image_size: int = 320,
 ) -> Dataset:
     """Build an Arrow Dataset with pre-compiled ground-truth 3D meshes for `GRPOTrainer`."""
+    from cad_env.executor import execute_cadquery
+    from cad_env.renderer import render_single_view
+
     records: list[dict[str, Any]] = []
 
     if include_synthetic:
@@ -219,6 +225,124 @@ def _filter_grpo_kwargs(grpo_cls: Any, kwargs: dict[str, Any]) -> dict[str, Any]
     return {k: v for k, v in kwargs.items() if k in valid}
 
 
+def run_sft_warmup(
+    model: Any,
+    processor: Any,
+    dataset: Dataset,
+    sft_steps: int,
+    learning_rate: float = 1e-4,
+    grad_accum: int = 4,
+    max_seq_length: int = 2048,
+    save_dir: Path | None = None,
+) -> None:
+    """Assistant-only multimodal SFT warmup on the PEFT LoRA model before GRPO so compile_rate starts high."""
+    if sft_steps <= 0:
+        return
+    if "gt_code" not in dataset.column_names:
+        raise ValueError("SFT warmup requires `gt_code` column in the dataset.")
+
+    trainable = [p for p in model.parameters() if p.requires_grad]
+    if not trainable:
+        raise RuntimeError("No trainable LoRA parameters found for SFT warmup.")
+
+    try:
+        import bitsandbytes as bnb
+
+        optimizer: Any = bnb.optim.AdamW8bit(trainable, lr=learning_rate, weight_decay=0.01)
+    except Exception:
+        optimizer = torch.optim.AdamW(trainable, lr=learning_rate, weight_decay=0.01)
+
+    model.train()
+    if hasattr(model, "for_training"):
+        try:
+            model.for_training()
+        except Exception:
+            pass
+
+    device = next(model.parameters()).device
+    n_rows = len(dataset)
+    print(
+        f"[SFT Warmup] Running {sft_steps} assistant-masked multimodal SFT steps "
+        f"(grad_accum={grad_accum}, lr={learning_rate:.1e}) on {n_rows} ground-truth scripts ..."
+    )
+
+    sample_cursor = 0
+    optimizer.zero_grad(set_to_none=True)
+    for step in range(1, sft_steps + 1):
+        step_loss = 0.0
+        valid_micro = 0
+        for _ in range(grad_accum):
+            row = dataset[sample_cursor % n_rows]
+            sample_cursor += 1
+
+            img = row["image"].convert("RGB")
+            prompt_msgs = row["prompt"]
+            target_text = f"```python\n{row['gt_code'].strip()}\n```"
+            full_msgs = list(prompt_msgs) + [
+                {"role": "assistant", "content": [{"type": "text", "text": target_text}]}
+            ]
+
+            prompt_str = processor.apply_chat_template(
+                prompt_msgs, tokenize=False, add_generation_prompt=True
+            )
+            full_str = processor.apply_chat_template(
+                full_msgs, tokenize=False, add_generation_prompt=False
+            )
+
+            prompt_inputs = processor(
+                text=[prompt_str], images=[img], return_tensors="pt"
+            )
+            full_inputs = processor(
+                text=[full_str],
+                images=[img],
+                return_tensors="pt",
+                truncation=True,
+                max_length=max_seq_length,
+            )
+
+            prompt_len = int(prompt_inputs["input_ids"].shape[1])
+            full_len = int(full_inputs["input_ids"].shape[1])
+            if prompt_len >= full_len - 4:
+                continue
+
+            labels = full_inputs["input_ids"].clone()
+            labels[:, :prompt_len] = -100
+
+            batch = {
+                k: (v.to(device) if hasattr(v, "to") else v)
+                for k, v in full_inputs.items()
+            }
+            batch["labels"] = labels.to(device)
+
+            out = model(**batch)
+            loss = out.loss / grad_accum
+            loss.backward()
+            step_loss += float(out.loss.detach().item())
+            valid_micro += 1
+
+            del prompt_inputs, full_inputs, labels, batch, out, loss
+
+        if valid_micro > 0:
+            torch.nn.utils.clip_grad_norm_(trainable, 1.0)
+            optimizer.step()
+            optimizer.zero_grad(set_to_none=True)
+            avg_loss = step_loss / valid_micro
+            if step == 1 or step % 5 == 0 or step == sft_steps:
+                print(f"  [SFT step={step}/{sft_steps}] loss={avg_loss:.4f}")
+
+        if torch.cuda.is_available() and step % 10 == 0:
+            torch.cuda.empty_cache()
+
+    if save_dir is not None:
+        save_dir.mkdir(parents=True, exist_ok=True)
+        model.save_pretrained(str(save_dir))
+        print(f"[SFT Warmup] Saved warmed-up LoRA adapter to {save_dir}")
+
+    del optimizer
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
 def create_unsloth_grpo_trainer(
     dataset: Dataset,
     model_id: str = DEFAULT_HF_MODEL,
@@ -232,17 +356,28 @@ def create_unsloth_grpo_trainer(
     use_4bit: bool = True,
     use_vllm: bool = True,
     gpu_memory_utilization: float = 0.55,
+    report_to: str = "none",
     push_to_hub_repo: str | None = None,
+    reward_funcs: list[Any] | None = None,
+    callbacks: list[Any] | None = None,
+    sft_steps: int = 0,
+    sft_lr: float = 1e-4,
 ):
     """Instantiate Unsloth `FastVisionModel` + optional `vLLM` standby + `GRPOTrainer` for 10 GB+ GPUs."""
     from unsloth import FastVisionModel
     from trl import GRPOConfig, GRPOTrainer
 
-    resolved_model = (
-        UNSLOTH_4BIT_MODEL_MAP.get(model_id, model_id)
-        if use_4bit
-        else model_id
-    )
+    # If the base model is already cached locally, pass its local snapshot path directly so Unsloth
+    # loads immediately from disk instead of re-downloading an `unsloth/*-unsloth-bnb-4bit` copy.
+    resolved_model = model_id
+    if use_4bit and model_id in UNSLOTH_4BIT_MODEL_MAP:
+        hf_cache = Path(os.environ.get("HF_HOME", Path.home() / ".cache" / "huggingface")) / "hub"
+        base_snapshots_dir = hf_cache / f"models--{model_id.replace('/', '--')}" / "snapshots"
+        local_snaps = sorted(base_snapshots_dir.iterdir()) if base_snapshots_dir.exists() else []
+        if local_snaps:
+            resolved_model = str(local_snaps[-1])
+        else:
+            resolved_model = UNSLOTH_4BIT_MODEL_MAP[model_id]
     fast_inference = bool(use_vllm and _vllm_available() and torch.cuda.is_available())
     print(
         f"[Unsloth] Loading {resolved_model} "
@@ -294,6 +429,18 @@ def create_unsloth_grpo_trainer(
         random_state=3407,
     )
 
+    if sft_steps > 0:
+        run_sft_warmup(
+            model=model,
+            processor=processor,
+            dataset=dataset,
+            sft_steps=sft_steps,
+            learning_rate=sft_lr,
+            grad_accum=4,
+            max_seq_length=max_seq_length,
+            save_dir=Path(output_dir) / "sft_warmup_adapter",
+        )
+
     bf16_ok = torch.cuda.is_available() and torch.cuda.is_bf16_supported()
     raw_cfg: dict[str, Any] = {
         "output_dir": str(output_dir),
@@ -313,7 +460,7 @@ def create_unsloth_grpo_trainer(
         "optim": "adamw_8bit" if use_4bit else "adamw_torch",
         "logging_steps": 1,
         "save_steps": max(10, max_steps // 4),
-        "report_to": "none",
+        "report_to": report_to,
         "remove_unused_columns": False,
     }
     if push_to_hub_repo:
@@ -326,9 +473,10 @@ def create_unsloth_grpo_trainer(
     return GRPOTrainer(
         model=model,
         processing_class=processor,
-        reward_funcs=[trl_grpo_3d_reward_fn, trl_cad_format_reward_fn],
+        reward_funcs=reward_funcs or [trl_grpo_3d_reward_fn, trl_cad_format_reward_fn],
         args=grpo_args,
         train_dataset=dataset,
+        callbacks=callbacks,
     )
 
 
@@ -344,7 +492,12 @@ def create_grpo_trainer(
     use_4bit: bool = True,
     use_vllm: bool = False,
     vllm_gpu_memory_utilization: float = 0.45,
+    report_to: str = "none",
     push_to_hub_repo: str | None = None,
+    reward_funcs: list[Any] | None = None,
+    callbacks: list[Any] | None = None,
+    sft_steps: int = 0,
+    sft_lr: float = 1e-4,
 ):
     """Instantiate a native HF QLoRA / bf16 LoRA `GRPOTrainer` (supports co-located vLLM & HF Hub sync)."""
     from peft import LoraConfig
@@ -426,7 +579,7 @@ def create_grpo_trainer(
         "gradient_checkpointing_kwargs": {"use_reentrant": False},
         "logging_steps": 1,
         "save_steps": max(10, max_steps // 4),
-        "report_to": "none",
+        "report_to": report_to,
         "remove_unused_columns": False,
         "model_init_kwargs": model_init_kwargs,
     }
@@ -442,19 +595,42 @@ def create_grpo_trainer(
 
     grpo_args = GRPOConfig(**_filter_grpo_kwargs(GRPOConfig, raw_cfg))
 
-    return GRPOTrainer(
+    trainer = GRPOTrainer(
         model=model_id,
-        reward_funcs=[trl_grpo_3d_reward_fn, trl_cad_format_reward_fn],
+        reward_funcs=reward_funcs or [trl_grpo_3d_reward_fn, trl_cad_format_reward_fn],
         args=grpo_args,
         train_dataset=dataset,
         processing_class=processor,
         quantization_config=quant_config,
         peft_config=peft_config,
+        callbacks=callbacks,
     )
+    if sft_steps > 0:
+        run_sft_warmup(
+            model=trainer.model,
+            processor=processor,
+            dataset=dataset,
+            sft_steps=sft_steps,
+            learning_rate=sft_lr,
+            grad_accum=4,
+            save_dir=Path(output_dir) / "sft_warmup_adapter",
+        )
+    return trainer
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Single-turn QLoRA GRPO Image-to-CAD trainer (Unsloth / TRL)")
+    parser = argparse.ArgumentParser(description="Single-turn QLoRA GRPO Image-to-CAD & Blender trainer (Unsloth / TRL)")
+    parser.add_argument(
+        "--env",
+        choices=["cad", "blender"],
+        default="cad",
+        help="Target 3D domain: 'cad' (CadQuery + GenCAD-Code) or 'blender' (Headless Blender + BlendNet + procedural rooms)",
+    )
+    parser.add_argument(
+        "--blender-dataset",
+        default="FreedomIntelligence/BlendNet",
+        help="Hugging Face Blender `bpy` dataset ID when `--env blender` is selected",
+    )
     parser.add_argument("--model", default=DEFAULT_HF_MODEL, help="Base VLM model ID or local path")
     parser.add_argument("--output-dir", default="outputs/grpo_qwen25_vl_3b", help="Checkpoint output directory")
     parser.add_argument(
@@ -476,6 +652,13 @@ def main() -> None:
     parser.add_argument("--synthetic-only", action="store_true", help="Train on local synthetic CAD parts only")
     parser.add_argument("--num-generations", type=int, default=4, help="GRPO group size G (>=2)")
     parser.add_argument("--max-steps", type=int, default=30, help="Number of GRPO optimizer steps")
+    parser.add_argument(
+        "--sft-steps",
+        type=int,
+        default=0,
+        help="Optional assistant-masked multimodal SFT warmup steps before GRPO (recommended: 40-80 for 3B Blender)",
+    )
+    parser.add_argument("--sft-lr", type=float, default=1e-4, help="Learning rate for SFT warmup stage")
     parser.add_argument("--max-completion-length", type=int, default=512, help="Max generated tokens per rollout")
     parser.add_argument("--lr", type=float, default=2e-5, help="LoRA learning rate")
     parser.add_argument("--lora-r", type=int, default=16, help="LoRA rank")
@@ -484,6 +667,12 @@ def main() -> None:
         "--use-vllm",
         action="store_true",
         help="Use co-located TRL vLLM rollout engine in non-Unsloth mode (recommended on >=40 GB Vast.ai GPUs)",
+    )
+    parser.add_argument(
+        "--report-to",
+        choices=["none", "wandb", "tensorboard"],
+        default="none",
+        help="External logger (metrics.jsonl + learning_curve.png are ALWAYS saved locally)",
     )
     parser.add_argument(
         "--push-to-hub",
@@ -503,29 +692,100 @@ def main() -> None:
     args = parser.parse_args()
 
     hf_count = 0 if args.synthetic_only else args.num_hf_samples
-    dataset = build_grpo_cad_dataset(num_hf_samples=hf_count, include_synthetic=True)
+    if args.env == "blender":
+        from blender_env.dataset import PROCEDURAL_BLENDER_SCENES, build_grpo_blender_dataset
+        from blender_env.reward import trl_blender_format_reward_fn, trl_grpo_blender_reward_fn
+
+        dataset = build_grpo_blender_dataset(
+            num_hf_samples=hf_count,
+            hf_dataset_id=args.blender_dataset,
+            include_procedural=True,
+        )
+        active_reward_funcs = [trl_grpo_blender_reward_fn, trl_blender_format_reward_fn]
+    else:
+        from grpo_reward_adapter import trl_cad_format_reward_fn, trl_grpo_3d_reward_fn
+
+        dataset = build_grpo_cad_dataset(num_hf_samples=hf_count, include_synthetic=True)
+        active_reward_funcs = [trl_grpo_3d_reward_fn, trl_cad_format_reward_fn]
 
     if args.validate_pipeline:
         sample = dataset[0]
-        dummy_good = f"```python\n{SYNTHETIC_SEED_PARTS[0][1]}\n```"
-        dummy_bad = "```python\nimport cadquery as cq\nresult = cq.Workplane('XY').box(10, 10, 10)\n```"
-        dummy_crash = "not valid python"
         metrics: dict[str, float] = {}
-        r_3d = trl_grpo_3d_reward_fn(
-            completions=[[{"role": "assistant", "content": dummy_good}], dummy_bad, dummy_crash],
-            gt_vertices=[sample["gt_vertices"]] * 3,
-            gt_faces=[sample["gt_faces"]] * 3,
-            log_metric=lambda k, v: metrics.__setitem__(k, round(v, 4)),
-        )
-        r_fmt = trl_cad_format_reward_fn(
-            completions=[[{"role": "assistant", "content": dummy_good}], dummy_bad, dummy_crash]
-        )
-        print(f"[Validate] Dataset rows: {len(dataset)} | Columns: {dataset.column_names}")
-        print(f"[Validate] Unsloth active: {args.unsloth} | vLLM available: {_vllm_available()}")
-        print(f"[Validate] 3D rewards (exact / box / crash): {[round(x, 4) for x in r_3d]}")
-        print(f"[Validate] Format rewards (exact / box / crash): {[round(x, 4) for x in r_fmt]}")
-        print(f"[Validate] Logged 3D metrics: {metrics}")
+        if args.env == "blender":
+            from PIL import ImageDraw
+
+            preview_dir = Path(__file__).resolve().parent / "outputs" / "blender_evals"
+            preview_dir.mkdir(parents=True, exist_ok=True)
+            cols = min(5, len(dataset))
+            rows = (min(10, len(dataset)) + cols - 1) // cols
+            tw, hh = 240, 36
+            sheet = Image.new("RGB", (tw * cols, (tw + hh) * rows), (241, 245, 249))
+            dr = ImageDraw.Draw(sheet)
+            for i in range(min(10, len(dataset))):
+                row_i = dataset[i]
+                r_idx, c_idx = divmod(i, cols)
+                x0, y0 = c_idx * tw, r_idx * (tw + hh)
+                dr.rectangle([(x0, y0), (x0 + tw - 2, y0 + hh - 2)], fill=(15, 23, 42))
+                dr.text((x0 + 8, y0 + 10), f"{row_i['part_id']} (obj>={row_i['min_objects']})"[:32], fill=(248, 250, 252))
+                sheet.paste(row_i["image"].resize((tw - 8, tw - 8), Image.Resampling.LANCZOS), (x0 + 4, y0 + hh + 4))
+            preview_path = preview_dir / "blender_dataset_preview.png"
+            sheet.save(preview_path)
+            print(f"[Validate:blender] Saved dataset preview sheet -> {preview_path}")
+            dummy_good = f"```python\n{PROCEDURAL_BLENDER_SCENES[0]['script']}\n```"
+            dummy_bad = (
+                "```python\nimport bpy\n"
+                "m = bpy.data.materials.new('Gray')\n"
+                "bpy.ops.mesh.primitive_cube_add(size=1, location=(0, 0, 0.5))\n"
+                "bpy.context.active_object.data.materials.append(m)\n```"
+            )
+            dummy_crash = "not valid python"
+            r_3d = trl_grpo_blender_reward_fn(
+                completions=[[{"role": "assistant", "content": dummy_good}], dummy_bad, dummy_crash],
+                target_png_bytes=[sample["target_png_bytes"]] * 3,
+                scene_prompt=[sample["scene_prompt"]] * 3,
+                min_objects=[sample["min_objects"]] * 3,
+                min_materials=[sample["min_materials"]] * 3,
+                required_keywords=[sample["required_keywords"]] * 3,
+                auto_light=[sample["auto_light"]] * 3,
+                log_metric=lambda k, v: metrics.__setitem__(k, round(v, 4)),
+            )
+            r_fmt = trl_blender_format_reward_fn(
+                completions=[[{"role": "assistant", "content": dummy_good}], dummy_bad, dummy_crash]
+            )
+        else:
+            dummy_good = f"```python\n{SYNTHETIC_SEED_PARTS[0][1]}\n```"
+            dummy_bad = "```python\nimport cadquery as cq\nresult = cq.Workplane('XY').box(10, 10, 10)\n```"
+            dummy_crash = "not valid python"
+            r_3d = trl_grpo_3d_reward_fn(
+                completions=[[{"role": "assistant", "content": dummy_good}], dummy_bad, dummy_crash],
+                gt_vertices=[sample["gt_vertices"]] * 3,
+                gt_faces=[sample["gt_faces"]] * 3,
+                log_metric=lambda k, v: metrics.__setitem__(k, round(v, 4)),
+            )
+            r_fmt = trl_cad_format_reward_fn(
+                completions=[[{"role": "assistant", "content": dummy_good}], dummy_bad, dummy_crash]
+            )
+        print(f"[Validate:{args.env}] Dataset rows: {len(dataset)} | Columns: {dataset.column_names}")
+        print(f"[Validate:{args.env}] Unsloth active: {args.unsloth} | vLLM available: {_vllm_available()}")
+        print(f"[Validate:{args.env}] 3D rewards (exact / single-cube / crash): {[round(x, 4) for x in r_3d]}")
+        print(f"[Validate:{args.env}] Format rewards (exact / single-cube / crash): {[round(x, 4) for x in r_fmt]}")
+        print(f"[Validate:{args.env}] Logged metrics: {metrics}")
+        from cad_env.metrics import GRPOMetricsTracker
+
+        tracker = GRPOMetricsTracker(output_dir=args.output_dir, env_name=args.env)
+        for mk, mv in metrics.items():
+            tracker.record_submetric(mk, mv)
+        tracker.record_submetric(f"{args.env}/reward_mean", float(sum(r_3d) / len(r_3d)))
+        tracker.log_train_step(step=1, logs={"loss": 0.1, "reward": float(sum(r_3d) / len(r_3d))})
+        summary = tracker.save_summary_and_plot()
+        print(f"[Validate:{args.env}] Telemetry saved -> {summary['metrics_jsonl']} | {summary['plot_path']}")
         return
+
+    from cad_env.metrics import GRPOMetricsCallback, GRPOMetricsTracker
+
+    tracker = GRPOMetricsTracker(output_dir=args.output_dir, env_name=args.env)
+    tracked_reward_funcs = [tracker.wrap_reward_fn(active_reward_funcs[0]), *active_reward_funcs[1:]]
+    callbacks = [GRPOMetricsCallback(tracker)]
 
     if args.unsloth:
         trainer = create_unsloth_grpo_trainer(
@@ -541,7 +801,12 @@ def main() -> None:
             use_4bit=not args.no_4bit,
             use_vllm=not args.no_vllm,
             gpu_memory_utilization=args.gpu_memory_utilization,
+            report_to=args.report_to,
             push_to_hub_repo=args.push_to_hub,
+            reward_funcs=tracked_reward_funcs,
+            callbacks=callbacks,
+            sft_steps=args.sft_steps,
+            sft_lr=args.sft_lr,
         )
     else:
         trainer = create_grpo_trainer(
@@ -556,11 +821,16 @@ def main() -> None:
             use_4bit=not args.no_4bit,
             use_vllm=args.use_vllm,
             vllm_gpu_memory_utilization=args.gpu_memory_utilization,
+            report_to=args.report_to,
             push_to_hub_repo=args.push_to_hub,
+            reward_funcs=tracked_reward_funcs,
+            callbacks=callbacks,
+            sft_steps=args.sft_steps,
+            sft_lr=args.sft_lr,
         )
 
     mode_label = "Unsloth FastVisionModel" if args.unsloth else "HF PEFT LoRA"
-    print(f"[GRPO] Starting {mode_label} GRPO training on {len(dataset)} CAD parts (G={args.num_generations}) ...")
+    print(f"[GRPO:{args.env}] Starting {mode_label} GRPO training on {len(dataset)} tasks (G={args.num_generations}) ...")
     resume_arg: bool | str | None = None
     if args.resume_from_checkpoint:
         resume_arg = True if args.resume_from_checkpoint.lower() == "true" else args.resume_from_checkpoint

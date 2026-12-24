@@ -1,25 +1,36 @@
 #!/usr/bin/env bash
 # Vast.ai onstart / unattended GRPO training launcher.
 # Environment variables you can pass in `vastai create instance --env ...`:
+#   ENV_MODE          (default: cad — set to 'blender' for Headless Blender + BlendNet GRPO training)
 #   MODEL_ID          (default: Qwen/Qwen2.5-VL-7B-Instruct)
-#   NUM_GENERATIONS   (default: 8)
-#   NUM_HF_SAMPLES    (default: 256)
-#   MAX_STEPS         (default: 200)
-#   USE_UNSLOTH       (default: 1 — enables Unsloth FastVisionModel + vLLM standby memory sharing)
-#   USE_VLLM          (default: 1 on >=20GB VRAM with Unsloth, or >=40GB without Unsloth)
-#   HF_TOKEN          (required if PUSH_TO_HUB_REPO is set)
-#   PUSH_TO_HUB_REPO  (optional e.g. miroslavln/qwen25-vl-7b-cad-grpo-lora)
-#   AUTO_DESTROY      (if 1 and VAST_API_KEY + CONTAINER_ID set, destroys instance after upload)
+#   NUM_GENERATIONS       (default: 8)
+#   NUM_HF_SAMPLES        (default: 256)
+#   SFT_STEPS             (default: 0 — set to 40-60 for Blender/CAD cold-start SFT warmup before GRPO)
+#   MAX_STEPS             (default: 200)
+#   MAX_COMPLETION_LENGTH (default: 640)
+#   USE_UNSLOTH           (default: 1 — enables Unsloth FastVisionModel + vLLM standby memory sharing)
+#   USE_VLLM              (default: 1 on >=20GB VRAM with Unsloth, or >=40GB without Unsloth)
+#   HF_TOKEN              (required if PUSH_TO_HUB_REPO is set)
+#   PUSH_TO_HUB_REPO      (optional e.g. miroslavln/qwen25-vl-7b-cad-grpo-lora)
+#   AUTO_DESTROY          (if 1 and VAST_API_KEY + CONTAINER_ID set, destroys instance after upload)
 
 set -euo pipefail
 
 cd /workspace/img2cad-rl
 mkdir -p /workspace/outputs
 
+# Pull latest Python code if repo has git metadata (avoids waiting for a full Docker rebuild on code edits)
+if [ -d .git ]; then
+    git pull --ff-only origin main || true
+fi
+
+ENV_MODE="${ENV_MODE:-cad}"
 MODEL_ID="${MODEL_ID:-Qwen/Qwen2.5-VL-7B-Instruct}"
 NUM_GENERATIONS="${NUM_GENERATIONS:-8}"
 NUM_HF_SAMPLES="${NUM_HF_SAMPLES:-256}"
+SFT_STEPS="${SFT_STEPS:-0}"
 MAX_STEPS="${MAX_STEPS:-200}"
+MAX_COMPLETION_LENGTH="${MAX_COMPLETION_LENGTH:-640}"
 USE_UNSLOTH="${USE_UNSLOTH:-1}"
 OUT_DIR="/workspace/outputs/grpo_run"
 
@@ -54,11 +65,14 @@ if [ -n "${PUSH_TO_HUB_REPO:-}" ]; then
 fi
 
 python -u train_grpo.py \
+    --env "${ENV_MODE}" \
     --model "${MODEL_ID}" \
     --output-dir "${OUT_DIR}" \
     --num-generations "${NUM_GENERATIONS}" \
     --num-hf-samples "${NUM_HF_SAMPLES}" \
+    --sft-steps "${SFT_STEPS}" \
     --max-steps "${MAX_STEPS}" \
+    --max-completion-length "${MAX_COMPLETION_LENGTH}" \
     "${EXTRA_ARGS[@]}" 2>&1 | tee /workspace/outputs/train.log
 
 echo "[Vast.ai] Training finished! Adapter saved at ${OUT_DIR}/final_lora_adapter"

@@ -9,6 +9,6 @@ Forwards any extra CLI arguments directly to `train_grpo.py --unsloth`.
 #>
 
 $escapedArgs = ($args | ForEach-Object { "'$_'" }) -join " "
-$cmd = "cd /mnt/d/proj/RL && UNSLOTH_VLLM_STANDBY=1 ~/.venvs/img2cad-unsloth/bin/python train_grpo.py --unsloth $escapedArgs"
+$cmd = "cd /mnt/d/proj/RL && UNSLOTH_VLLM_STANDBY=1 ~/.venvs/img2cad-unsloth/bin/python -u train_grpo.py --unsloth $escapedArgs"
 wsl -d Ubuntu-22.04 -- bash -lc $cmd
 exit $LASTEXITCODE

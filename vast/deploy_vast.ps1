@@ -1,8 +1,12 @@
 param(
     [string]$Image = "ghcr.io/miroslavln/img2cad-rl:vast-latest",
     [string]$GpuQuery = "gpu_ram>=23 num_gpus=1 inet_down>1000 reliability>0.99 cuda_max_good>=13.0 verified=true",
+    [ValidateSet("cad", "blender")]
+    [string]$EnvMode = "cad",
     [string]$ModelId = "Qwen/Qwen2.5-VL-7B-Instruct",
+    [int]$SftSteps = 0,
     [int]$MaxSteps = 200,
+    [int]$MaxCompletionLength = 640,
     [int]$NumGenerations = 8,
     [int]$NumHfSamples = 256,
     [bool]$UseUnsloth = $true,
@@ -28,7 +32,7 @@ if ($SearchOnly -or $OfferId -le 0) {
 }
 
 $UnslothFlag = if ($UseUnsloth) { "1" } else { "0" }
-$EnvFlags = "-e MODEL_ID=$ModelId -e MAX_STEPS=$MaxSteps -e NUM_GENERATIONS=$NumGenerations -e NUM_HF_SAMPLES=$NumHfSamples -e USE_UNSLOTH=$UnslothFlag"
+$EnvFlags = "-e ENV_MODE=$EnvMode -e MODEL_ID=$ModelId -e SFT_STEPS=$SftSteps -e MAX_STEPS=$MaxSteps -e MAX_COMPLETION_LENGTH=$MaxCompletionLength -e NUM_GENERATIONS=$NumGenerations -e NUM_HF_SAMPLES=$NumHfSamples -e USE_UNSLOTH=$UnslothFlag"
 if ($env:HF_TOKEN) {
     $EnvFlags += " -e HF_TOKEN=$($env:HF_TOKEN)"
 }

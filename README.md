@@ -13,7 +13,10 @@ Minimal, fast CPU-only RL environment and verifiable 3D reward evaluator for tra
 - `run_unsloth_wsl.ps1` — PowerShell launcher running `train_grpo.py --unsloth` inside WSL2 `Ubuntu-22.04` (`~/.venvs/img2cad-unsloth`).
 - `cad_env/vlm_agent.py` — Local Hugging Face `Qwen2.5-VL` CAD agent (auto 4-bit NF4 / `bf16` VRAM-aware loader + `--lora-adapter` support).
 - `run_vlm_rollout.py` — Live multi-turn `Qwen/Qwen2.5-VL-*` rollout on synthetic + streamed `CADCODER/GenCAD-Code` targets, saving `.step` solids, per-turn scripts, and visual montages.
-- `blender_env/headless_blender.py` — Headless `blender -b` GPU Cycles OptiX renderer, BVH mesh-collision & floor-support physics verifier, and write-through CC0 Poly Haven HDRI cache.
+- `blender_env/headless_blender.py` — Headless `blender -b` GPU Cycles OptiX renderer, BVH mesh-collision, floor-support, camera frustum & raycast line-of-sight occlusion telemetry, and write-through CC0 Poly Haven HDRI cache.
+- `blender_env/reward.py` — 4-gate anti-reward-hacking Blender scene evaluator (`R_physics`, `R_completeness`, `R_camera_light`, and `R_visual` SSIM/edge/color/CLIP) + drop-in `trl_grpo_blender_reward_fn`.
+- `blender_env/dataset.py` — Streams real `(instruction, bpy_script)` tasks from `FreedomIntelligence/BlendNet` (~12k rows) + 6 procedural PBR environments, rendering target Cycles images into an Arrow `Dataset` for `train_grpo.py --env blender`.
+- `run_blender_evals.py` — 7-scene adversarial anti-reward-hacking unit suite + 3-scene `BlenderBench-Mini` inverse-rendering benchmark producing visual contact sheets and JSON reports.
 - `docker/Dockerfile.vast` & `vast/` — Turnkey Vast.ai CUDA 12.4 + Headless Blender 4.2 LTS Docker image, GHCR publish workflow, and Vast.ai CLI deployment scripts.
 - `run_demo.py` — Streams real pairs from `CADCODER/GenCAD-Code` on Hugging Face and runs a 4-turn self-correcting CAD episode.
 
