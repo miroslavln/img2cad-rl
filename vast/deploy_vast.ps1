@@ -1,6 +1,6 @@
 param(
     [string]$Image = "ghcr.io/miroslavln/img2cad-rl:vast-latest",
-    [string]$GpuQuery = "gpu_ram>=45 num_gpus=1 inet_down>500 reliability>0.99 cuda_vers>=12.4 verified=true",
+    [string]$GpuQuery = "gpu_ram>=23 num_gpus=1 inet_down>1000 reliability>0.99 cuda_max_good>=13.0 verified=true",
     [string]$ModelId = "Qwen/Qwen2.5-VL-7B-Instruct",
     [int]$MaxSteps = 200,
     [int]$NumGenerations = 8,
