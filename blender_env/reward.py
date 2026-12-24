@@ -44,6 +44,7 @@ class BlenderSceneSpec:
     min_materials: int = 3
     required_keywords: tuple[str, ...] = ()
     target_image: Optional[Image.Image] = None
+    target_depth_image: Optional[Image.Image] = None
 
 
 @dataclass
@@ -56,6 +57,7 @@ class BlenderRewardBreakdown:
     r_exposure: float
     r_ssim: float
     r_edge: float
+    r_depth: float
     mesh_count: int
     material_count: int
     floating_ratio: float
@@ -153,6 +155,32 @@ def compute_image_similarity(render_img: Image.Image, target_img: Image.Image, s
     return total_vis, r_ssim, r_edge
 
 
+def compute_depth_similarity(render_depth: Image.Image, target_depth: Image.Image, size: int = 256) -> float:
+    """Scale-and-shift invariant relative depth consistency in [0, 1] (CodingDINO-style 3D layout alignment)."""
+    a = np.asarray(render_depth.convert("L").resize((size, size), Image.Resampling.BILINEAR), dtype=np.float64) / 255.0
+    b = np.asarray(target_depth.convert("L").resize((size, size), Image.Resampling.BILINEAR), dtype=np.float64) / 255.0
+
+    # Focus on valid foreground geometry (far background sky normalizes near 1.0)
+    mask = (b < 0.985) | (a < 0.985)
+    if int(np.sum(mask)) < 64:
+        mask = np.ones_like(b, dtype=bool)
+    va = a[mask]
+    vb = b[mask]
+
+    std_a = float(np.std(va))
+    std_b = float(np.std(vb))
+    if std_a < 1e-6 or std_b < 1e-6:
+        return 0.0
+
+    # Scale- and shift-invariant standardized depth maps (sharpened so floor-only similarity doesn't inflate score)
+    za = (va - float(np.mean(va))) / std_a
+    zb = (vb - float(np.mean(vb))) / std_b
+    corr = float(np.clip(np.mean(za * zb), -1.0, 1.0))
+    r_corr = float(max(0.0, corr) ** 1.5)
+    r_l1 = float(np.exp(-2.0 * float(np.mean(np.abs(za - zb)))))
+    return float(np.clip(0.55 * r_corr + 0.45 * r_l1, 0.0, 1.0))
+
+
 def _get_clip_model(clip_model_id: str = "openai/clip-vit-base-patch32") -> tuple[Any, Any, str]:
     import torch
     from transformers import CLIPModel, CLIPProcessor
@@ -235,6 +263,7 @@ def evaluate_blender_scene_result(
             r_exposure=0.0,
             r_ssim=0.0,
             r_edge=0.0,
+            r_depth=0.0,
             mesh_count=0,
             material_count=0,
             floating_ratio=1.0,
@@ -268,9 +297,10 @@ def evaluate_blender_scene_result(
     r_cam_framing = 0.35 * scene_res.camera_visible_ratio + 0.65 * scene_res.camera_unoccluded_ratio
     r_camera_light = 0.55 * r_cam_framing + 0.45 * r_exposure
 
-    # Gate 4: Visual / Perceptual & Image-to-Image Alignment (0.40)
+    # Gate 4: Visual / Perceptual, Image-to-Image & Relative Depth Alignment (0.40)
     r_ssim = 0.0
     r_edge = 0.0
+    r_depth = 0.0
     visual_terms: list[float] = []
     if img is not None and spec.target_image is not None:
         r_img_sim, r_ssim, r_edge = compute_image_similarity(img, spec.target_image)
@@ -279,6 +309,14 @@ def evaluate_blender_scene_result(
             clip_img_sim = compute_clip_image_similarity(img, spec.target_image)
             if clip_img_sim is not None:
                 visual_terms.append(clip_img_sim)
+    if (
+        spec.target_depth_image is not None
+        and scene_res.depth_render_path
+        and Path(scene_res.depth_render_path).exists()
+    ):
+        render_depth_img = Image.open(scene_res.depth_render_path).convert("L")
+        r_depth = compute_depth_similarity(render_depth_img, spec.target_depth_image)
+        visual_terms.append(r_depth)
     if use_clip and img is not None and spec.prompt:
         clip_s = compute_optional_clip_score(img, spec.prompt)
         if clip_s is not None:
@@ -316,6 +354,7 @@ def evaluate_blender_scene_result(
         r_exposure=r_exposure,
         r_ssim=r_ssim,
         r_edge=r_edge,
+        r_depth=r_depth,
         mesh_count=scene_res.mesh_count,
         material_count=scene_res.material_count,
         floating_ratio=scene_res.floating_ratio,
@@ -351,6 +390,7 @@ def trl_grpo_blender_reward_fn(
 
     target_images: Optional[Sequence[Image.Image]] = kwargs.get("target_images")
     target_png_bytes: Optional[Sequence[bytes]] = kwargs.get("target_png_bytes")
+    target_depth_png_bytes: Optional[Sequence[bytes]] = kwargs.get("target_depth_png_bytes")
     scene_prompts: Optional[Sequence[str]] = kwargs.get("scene_prompt") or prompts_text
     required_keywords_list: Optional[Sequence[Sequence[str]]] = kwargs.get("required_keywords")
     auto_light_arg = kwargs.get("auto_light", False)
@@ -362,6 +402,7 @@ def trl_grpo_blender_reward_fn(
     vis_scores: list[float] = []
     cam_scores: list[float] = []
     exp_scores: list[float] = []
+    depth_scores: list[float] = []
     light_flags: list[float] = []
 
     with tempfile_render_dir() as tmp_dir:
@@ -379,6 +420,7 @@ def trl_grpo_blender_reward_fn(
 
             bpy_code = _extract_python_code(text)
             out_png = tmp_dir / f"rollout_{idx}.png"
+            out_depth_png = tmp_dir / f"rollout_{idx}_depth.png" if target_depth_png_bytes else None
             use_auto_light = (
                 bool(auto_light_arg[idx])
                 if isinstance(auto_light_arg, (list, tuple)) and idx < len(auto_light_arg)
@@ -387,6 +429,7 @@ def trl_grpo_blender_reward_fn(
             scene_res = execute_headless_blender(
                 bpy_code,
                 render_out_path=out_png,
+                depth_render_out_path=out_depth_png,
                 samples=samples,
                 resolution=resolution,
                 auto_light=use_auto_light,
@@ -397,6 +440,10 @@ def trl_grpo_blender_reward_fn(
                 tgt_img = target_images[idx]
             elif target_png_bytes and idx < len(target_png_bytes) and target_png_bytes[idx]:
                 tgt_img = Image.open(io.BytesIO(target_png_bytes[idx])).convert("RGB")
+
+            tgt_depth_img: Optional[Image.Image] = None
+            if target_depth_png_bytes and idx < len(target_depth_png_bytes) and target_depth_png_bytes[idx]:
+                tgt_depth_img = Image.open(io.BytesIO(target_depth_png_bytes[idx])).convert("L")
 
             min_obj_i = (
                 int(min_objects[idx])
@@ -417,6 +464,7 @@ def trl_grpo_blender_reward_fn(
                 if required_keywords_list and idx < len(required_keywords_list)
                 else (),
                 target_image=tgt_img,
+                target_depth_image=tgt_depth_img,
             )
             rb = evaluate_blender_scene_result(scene_res, spec=spec, use_clip=use_clip)
             rewards.append(rb.total)
@@ -425,6 +473,7 @@ def trl_grpo_blender_reward_fn(
             vis_scores.append(rb.r_visual)
             cam_scores.append(rb.r_camera_light)
             exp_scores.append(rb.r_exposure)
+            depth_scores.append(rb.r_depth)
             light_flags.append(1.0 if (scene_res.light_count > 0 or scene_res.has_world_lighting) else 0.0)
 
     if callable(log_metric) and rewards:
@@ -434,6 +483,8 @@ def trl_grpo_blender_reward_fn(
         log_metric("blender/r_visual", sum(vis_scores) / n)
         log_metric("blender/r_camera_light", sum(cam_scores) / n)
         log_metric("blender/r_exposure", sum(exp_scores) / n)
+        if target_depth_png_bytes:
+            log_metric("blender/r_depth", sum(depth_scores) / n)
         log_metric("blender/has_lighting_rate", sum(light_flags) / n)
 
     return rewards

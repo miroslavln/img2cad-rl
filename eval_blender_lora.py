@@ -14,6 +14,7 @@ import torch
 
 from blender_env.dataset import BLENDER_SYSTEM_PROMPT, PROCEDURAL_BLENDER_SCENES
 from blender_env.headless_blender import execute_headless_blender
+from blender_env.multiturn import run_multiturn_blender_refinement
 from blender_env.reward import (
     BlenderSceneSpec,
     _extract_python_code,
@@ -124,6 +125,7 @@ def main() -> None:
     parser.add_argument("--base-model", default="unsloth/Qwen2.5-VL-7B-Instruct-bnb-4bit")
     parser.add_argument("--run-dir", default="outputs/phase1_blender_7b_200")
     parser.add_argument("--num-scenes", type=int, default=3)
+    parser.add_argument("--turns", type=int, default=1, help="Number of render-inspect-fix turns (>=2 enables multi-turn refinement)")
     parser.add_argument("--samples", type=int, default=16)
     parser.add_argument("--resolution", type=int, default=256)
     parser.add_argument("--include-text-prompt", action="store_true")
@@ -139,16 +141,18 @@ def main() -> None:
     for item in scenes:
         sid = item["scene_id"]
         gt_png = eval_dir / f"{sid}_target.png"
+        gt_depth_png = eval_dir / f"{sid}_target_depth.png"
         gt_res = execute_headless_blender(
             item["script"],
             render_out_path=gt_png,
+            depth_render_out_path=gt_depth_png,
             samples=args.samples,
             resolution=args.resolution,
             auto_light=False,
         )
         assert gt_res.ok and gt_png.exists(), f"GT {sid} failed: {gt_res.error}"
-        gt_info.append({"item": item, "gt_png": gt_png, "gt_res": gt_res})
-        print(f"[GT] {sid}: meshes={gt_res.mesh_count} mats={gt_res.material_count}")
+        gt_info.append({"item": item, "gt_png": gt_png, "gt_depth_png": gt_depth_png, "gt_res": gt_res})
+        print(f"[GT] {sid}: meshes={gt_res.mesh_count} mats={gt_res.material_count} depth={gt_depth_png.exists()}")
 
     results_by_adapter: dict[str, dict[str, Any]] = {}
     for tag, adapter_sub in [("sft", "sft_warmup_adapter"), ("grpo", "final_lora_adapter")]:
@@ -160,45 +164,45 @@ def main() -> None:
             item = g["item"]
             sid = item["scene_id"]
             tgt_im = Image.open(g["gt_png"]).convert("RGB")
-            t0 = time.perf_counter()
-            raw_out = _generate_script(model, processor, item["instruction"], tgt_im, image_only=image_only)
-            gen_s = time.perf_counter() - t0
-            code = _extract_python_code(raw_out)
-            (eval_dir / f"{sid}_{tag}.py").write_text(code, encoding="utf-8")
-
-            out_png = eval_dir / f"{sid}_{tag}.png"
-            scene_res = execute_headless_blender(
-                code,
-                render_out_path=out_png,
-                samples=args.samples,
-                resolution=args.resolution,
-                auto_light=False,
-            )
+            tgt_depth_im = Image.open(g["gt_depth_png"]).convert("L") if g["gt_depth_png"].exists() else None
             spec = BlenderSceneSpec(
                 prompt="" if image_only else item["instruction"],
                 min_objects=max(1, min(g["gt_res"].mesh_count, 8)),
                 min_materials=max(1, min(g["gt_res"].material_count, 5)),
                 required_keywords=() if image_only else tuple(item["keywords"]),
                 target_image=tgt_im,
+                target_depth_image=tgt_depth_im,
             )
-            rb = evaluate_blender_scene_result(scene_res, spec=spec)
+            mt = run_multiturn_blender_refinement(
+                model=model,
+                processor=processor,
+                target_img=tgt_im,
+                spec=spec,
+                max_turns=args.turns,
+                samples=args.samples,
+                resolution=args.resolution,
+                out_dir=eval_dir,
+                scene_id=f"{sid}_{tag}",
+                image_only=image_only,
+            )
+            best_t = mt.turns[mt.best_turn_idx]
+            rb_d = best_t.reward
             print(
-                f"  [{tag:4s}] {sid:<24} | ok={scene_res.ok} | R={rb.total:.4f} | "
-                f"phys={rb.r_physics:.3f} comp={rb.r_completeness:.3f} cam={rb.r_camera_light:.3f} "
-                f"exp={rb.r_exposure:.3f} lum={rb.mean_luminance:.3f} std={rb.contrast_std:.3f} "
-                f"vis={rb.r_visual:.3f} (ssim={rb.r_ssim:.3f}, edge={rb.r_edge:.3f}) | "
-                f"lights={scene_res.light_count} world={scene_res.has_world_lighting} | gen={gen_s:.1f}s"
+                f"  [{tag:4s}] {sid:<24} | turns={len(mt.turns)} (best=t{best_t.turn}, gain={mt.reward_gain:+.4f}) | "
+                f"ok={best_t.ok} | R={rb_d['total']:.4f} | "
+                f"phys={rb_d['r_physics']:.3f} cam={rb_d['r_camera_light']:.3f} exp={rb_d['r_exposure']:.3f} "
+                f"vis={rb_d['r_visual']:.3f} depth={rb_d['r_depth']:.3f} | gen={best_t.gen_s:.1f}s"
             )
-            if not scene_res.ok:
-                print(f"       ERROR: {scene_res.error}")
+            if not best_t.ok:
+                print(f"       ERROR: {best_t.error}")
             results_by_adapter[tag][sid] = {
-                "ok": scene_res.ok,
-                "error": scene_res.error,
-                "gen_s": round(gen_s, 2),
-                "render_path": str(out_png) if scene_res.ok and out_png.exists() else None,
-                "light_count": scene_res.light_count,
-                "has_world_lighting": scene_res.has_world_lighting,
-                "reward": rb.to_dict(),
+                "ok": best_t.ok,
+                "error": best_t.error,
+                "gen_s": best_t.gen_s,
+                "render_path": best_t.render_path,
+                "depth_render_path": best_t.depth_render_path,
+                "reward": rb_d,
+                "multiturn": mt.to_dict(),
             }
 
         del model

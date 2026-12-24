@@ -214,9 +214,11 @@ def _compile_blender_record(
 ) -> dict[str, Any] | None:
     with tempfile.TemporaryDirectory(prefix="bld_ds_") as tmp:
         out_png = Path(tmp) / "target.png"
+        out_depth_png = Path(tmp) / "target_depth.png"
         res = execute_headless_blender(
             bpy_code,
             render_out_path=out_png,
+            depth_render_out_path=out_depth_png,
             samples=samples,
             resolution=image_size,
             auto_light=auto_light,
@@ -225,6 +227,7 @@ def _compile_blender_record(
         if not res.ok or res.mesh_count < 1 or not out_png.exists():
             return None
         png_bytes = out_png.read_bytes()
+        depth_png_bytes = out_depth_png.read_bytes() if out_depth_png.exists() else b""
         img = Image.open(io.BytesIO(png_bytes)).convert("RGB")
 
     if image_only:
@@ -256,6 +259,7 @@ def _compile_blender_record(
         ],
         "scene_prompt": "" if image_only else instruction,
         "target_png_bytes": png_bytes,
+        "target_depth_png_bytes": depth_png_bytes,
         "min_objects": max(1, min(res.mesh_count, 8)),
         "min_materials": max(1, min(res.material_count, 5)),
         "required_keywords": req_keywords,

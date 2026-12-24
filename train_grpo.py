@@ -755,6 +755,7 @@ def main() -> None:
             r_3d = trl_grpo_blender_reward_fn(
                 completions=[[{"role": "assistant", "content": dummy_good}], dummy_bad, dummy_crash],
                 target_png_bytes=[sample["target_png_bytes"]] * 3,
+                target_depth_png_bytes=[sample.get("target_depth_png_bytes", b"")] * 3,
                 scene_prompt=[sample["scene_prompt"]] * 3,
                 min_objects=[sample["min_objects"]] * 3,
                 min_materials=[sample["min_materials"]] * 3,

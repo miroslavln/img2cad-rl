@@ -29,6 +29,7 @@ class BlenderSceneResult:
     error: Optional[str] = None
     render_path: Optional[str] = None
     top_render_path: Optional[str] = None
+    depth_render_path: Optional[str] = None
     mesh_count: int = 0
     material_count: int = 0
     light_count: int = 0
@@ -112,6 +113,7 @@ _BLENDER_HARNESS_TEMPLATE = textwrap.dedent(
 
     OUT_RENDER = Path(__RENDER_PATH__)
     OUT_TOP_RENDER = __TOP_RENDER_PATH__
+    OUT_DEPTH_RENDER = __DEPTH_RENDER_PATH__
     OUT_JSON = Path(__JSON_PATH__)
     SAMPLES = int(__SAMPLES__)
     RES_PX = int(__RES_PX__)
@@ -319,9 +321,37 @@ _BLENDER_HARNESS_TEMPLATE = textwrap.dedent(
         cam_vis_ratio = (in_frustum_count / n_eval) if meshes else 0.0
         cam_unocc_ratio = (unoccluded_count / n_eval) if meshes else 0.0
 
+        # Optional native Cycles Z-depth pass exported alongside primary RGB render (zero extra render passes)
+        depth_out_file = None
+        if OUT_DEPTH_RENDER:
+            depth_p = Path(OUT_DEPTH_RENDER)
+            depth_p.parent.mkdir(parents=True, exist_ok=True)
+            scene.use_nodes = True
+            scene.view_layers[0].use_pass_z = True
+            tree = scene.node_tree
+            tree.nodes.clear()
+            rl_node = tree.nodes.new("CompositorNodeRLayers")
+            comp_node = tree.nodes.new("CompositorNodeComposite")
+            tree.links.new(rl_node.outputs["Image"], comp_node.inputs["Image"])
+            norm_node = tree.nodes.new("CompositorNodeNormalize")
+            fout_node = tree.nodes.new("CompositorNodeOutputFile")
+            fout_node.base_path = str(depth_p.parent)
+            fout_node.file_slots[0].path = depth_p.stem + "_"
+            fout_node.format.file_format = "PNG"
+            fout_node.format.color_mode = "BW"
+            tree.links.new(rl_node.outputs["Depth"], norm_node.inputs[0])
+            tree.links.new(norm_node.outputs[0], fout_node.inputs[0])
+            depth_out_file = depth_p
+
         # Render primary camera view
         scene.render.filepath = str(OUT_RENDER)
         bpy.ops.render.render(write_still=True)
+
+        if depth_out_file is not None:
+            candidates = sorted(depth_out_file.parent.glob(f"{depth_out_file.stem}_*.png"))
+            if candidates:
+                candidates[-1].replace(depth_out_file)
+            scene.use_nodes = False
 
         # Optional top-down orthographic layout render
         if OUT_TOP_RENDER:
@@ -385,6 +415,7 @@ def execute_headless_blender(
     bpy_code: str,
     render_out_path: Optional[str | Path] = None,
     top_render_out_path: Optional[str | Path] = None,
+    depth_render_out_path: Optional[str | Path] = None,
     samples: int = 16,
     resolution: int = 256,
     auto_light: bool = False,
@@ -407,10 +438,17 @@ def execute_headless_blender(
             top_p.parent.mkdir(parents=True, exist_ok=True)
             top_str = str(top_p)
 
+        depth_str: Optional[str] = None
+        if depth_render_out_path is not None:
+            depth_p = Path(depth_render_out_path)
+            depth_p.parent.mkdir(parents=True, exist_ok=True)
+            depth_str = str(depth_p)
+
         user_script.write_text(bpy_code, encoding="utf-8")
         harness = (
             _BLENDER_HARNESS_TEMPLATE.replace("__RENDER_PATH__", repr(str(render_path)))
             .replace("__TOP_RENDER_PATH__", repr(top_str))
+            .replace("__DEPTH_RENDER_PATH__", repr(depth_str))
             .replace("__JSON_PATH__", repr(str(json_out)))
             .replace("__SAMPLES__", str(int(samples)))
             .replace("__RES_PX__", str(int(resolution)))
@@ -442,10 +480,12 @@ def execute_headless_blender(
             payload = json.loads(json_out.read_text(encoding="utf-8"))
             if payload.get("ok"):
                 saved_render = str(render_path) if render_out_path else None
+                saved_depth = depth_str if (depth_str and Path(depth_str).exists()) else None
                 return BlenderSceneResult(
                     ok=True,
                     render_path=saved_render,
                     top_render_path=top_str,
+                    depth_render_path=saved_depth,
                     mesh_count=int(payload.get("mesh_count", 0)),
                     material_count=int(payload.get("material_count", 0)),
                     light_count=int(payload.get("light_count", 0)),
