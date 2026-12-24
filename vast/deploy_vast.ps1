@@ -5,6 +5,7 @@ param(
     [int]$MaxSteps = 200,
     [int]$NumGenerations = 8,
     [int]$NumHfSamples = 256,
+    [bool]$UseUnsloth = $true,
     [string]$PushToHubRepo = "",
     [int]$DiskGb = 90,
     [switch]$SearchOnly,
@@ -26,7 +27,8 @@ if ($SearchOnly -or $OfferId -le 0) {
     exit 0
 }
 
-$EnvFlags = "-e MODEL_ID=$ModelId -e MAX_STEPS=$MaxSteps -e NUM_GENERATIONS=$NumGenerations -e NUM_HF_SAMPLES=$NumHfSamples"
+$UnslothFlag = if ($UseUnsloth) { "1" } else { "0" }
+$EnvFlags = "-e MODEL_ID=$ModelId -e MAX_STEPS=$MaxSteps -e NUM_GENERATIONS=$NumGenerations -e NUM_HF_SAMPLES=$NumHfSamples -e USE_UNSLOTH=$UnslothFlag"
 if ($env:HF_TOKEN) {
     $EnvFlags += " -e HF_TOKEN=$($env:HF_TOKEN)"
 }

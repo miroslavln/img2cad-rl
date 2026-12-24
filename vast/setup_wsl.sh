@@ -51,7 +51,7 @@ uv pip install --python .venv/bin/python -r requirements.txt
 echo "[WSL User] Installing Linux CUDA PyTorch (includes native Triton) ..."
 uv pip install --python .venv/bin/python torch torchvision --index-url https://download.pytorch.org/whl/cu126
 
-echo "[WSL User] Installing Transformers, TRL, PEFT, bitsandbytes, Qwen-VL utils, and vastai CLI ..."
-uv pip install --python .venv/bin/python transformers accelerate trl peft bitsandbytes qwen-vl-utils vastai
+echo "[WSL User] Installing Transformers, Unsloth, TRL, PEFT, bitsandbytes, Qwen-VL utils, and vastai CLI ..."
+uv pip install --python .venv/bin/python transformers accelerate trl peft bitsandbytes qwen-vl-utils unsloth unsloth_zoo vastai
 
 echo "[WSL User] Setup complete in $TARGET_DIR"

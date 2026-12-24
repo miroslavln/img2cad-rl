@@ -5,7 +5,8 @@
 #   NUM_GENERATIONS   (default: 8)
 #   NUM_HF_SAMPLES    (default: 256)
 #   MAX_STEPS         (default: 200)
-#   USE_VLLM          (default: 1 on >=40GB VRAM, 0 otherwise)
+#   USE_UNSLOTH       (default: 1 — enables Unsloth FastVisionModel + vLLM standby memory sharing)
+#   USE_VLLM          (default: 1 on >=20GB VRAM with Unsloth, or >=40GB without Unsloth)
 #   HF_TOKEN          (required if PUSH_TO_HUB_REPO is set)
 #   PUSH_TO_HUB_REPO  (optional e.g. miroslavln/qwen25-vl-7b-cad-grpo-lora)
 #   AUTO_DESTROY      (if 1 and VAST_API_KEY + CONTAINER_ID set, destroys instance after upload)
@@ -19,14 +20,24 @@ MODEL_ID="${MODEL_ID:-Qwen/Qwen2.5-VL-7B-Instruct}"
 NUM_GENERATIONS="${NUM_GENERATIONS:-8}"
 NUM_HF_SAMPLES="${NUM_HF_SAMPLES:-256}"
 MAX_STEPS="${MAX_STEPS:-200}"
+USE_UNSLOTH="${USE_UNSLOTH:-1}"
 OUT_DIR="/workspace/outputs/grpo_run"
 
 VRAM_MIB=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | head -n 1 | tr -d ' ')
-echo "[Vast.ai] Detected GPU VRAM: ${VRAM_MIB} MiB"
+echo "[Vast.ai] Detected GPU VRAM: ${VRAM_MIB} MiB (USE_UNSLOTH=${USE_UNSLOTH})"
 
 EXTRA_ARGS=()
-if [ "${VRAM_MIB:-0}" -ge 40000 ]; then
-    echo "[Vast.ai] >=40 GB GPU detected -> enabling full bf16 LoRA + vLLM fast rollout engine"
+if [ "${USE_UNSLOTH}" = "1" ]; then
+    export UNSLOTH_VLLM_STANDBY=1
+    EXTRA_ARGS+=(--unsloth --gpu-memory-utilization 0.60)
+    if [ "${VRAM_MIB:-0}" -ge 40000 ]; then
+        EXTRA_ARGS+=(--no-4bit)
+    fi
+    if [ "${USE_VLLM:-1}" = "0" ]; then
+        EXTRA_ARGS+=(--no-vllm)
+    fi
+elif [ "${VRAM_MIB:-0}" -ge 40000 ]; then
+    echo "[Vast.ai] >=40 GB GPU detected -> enabling full bf16 LoRA + TRL vLLM rollout engine"
     EXTRA_ARGS+=(--no-4bit)
     if [ "${USE_VLLM:-1}" = "1" ]; then
         EXTRA_ARGS+=(--use-vllm)

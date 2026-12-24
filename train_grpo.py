@@ -1,18 +1,28 @@
-"""Single-turn Multimodal GRPO Sampler + QLoRA Trainer for Image-to-CAD (`TRL` + `Qwen2.5-VL-3B-Instruct`).
+"""Single-turn Multimodal GRPO Sampler + QLoRA Trainer for Image-to-CAD (`Unsloth` / `TRL` + `Qwen2.5-VL`).
 
-Tuned to fit on a single 10 GB GPU (e.g. RTX 3080) using:
-  - 4-bit NF4 QLoRA (`bitsandbytes` + `peft`) with `bfloat16` compute
-  - Paged 8-bit AdamW (`paged_adamw_8bit`) + non-reentrant gradient checkpointing
-  - Bounded vision resolution (`128*28*28` .. `320*28*28` pixels)
-  - Group size G=4 completions per target CAD image (`per_device_train_batch_size=1`, `gradient_accumulation_steps=4`)
-  - Pre-compiled Arrow ground-truth meshes (`gt_vertices`, `gt_faces`) scored by `trl_grpo_3d_reward_fn`
+Supports three execution profiles:
+  1. `--unsloth` (Recommended in WSL2 / Linux on 10 GB RTX 3080): `FastVisionModel` + `UNSLOTH_VLLM_STANDBY=1`
+     + `vLLM` fast rollouts + `"unsloth"` CPU-offloaded gradient checkpointing and fused Triton GRPO kernels.
+  2. Default local QLoRA (Windows or Linux, 10 GB VRAM): 4-bit NF4 `BitsAndBytesConfig` + `peft` `LoraConfig`
+     + `paged_adamw_8bit` + non-reentrant gradient checkpointing.
+  3. Vast.ai / multi-tens-of-GB GPU (`--no-4bit --use-vllm --push-to-hub ...`): full `bf16` LoRA with co-located
+     `TRL` vLLM weight sync and automatic Hugging Face Hub checkpoint syncing.
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib.util
+import inspect
+import os
 from pathlib import Path
+import sys
 from typing import Any
+
+# Unsloth MUST be imported before `trl`, `transformers`, or `peft` so its kernel patches apply cleanly.
+if "--unsloth" in sys.argv or "--use-unsloth" in sys.argv:
+    os.environ.setdefault("UNSLOTH_VLLM_STANDBY", "1")
+    import unsloth  # noqa: F401
 
 from datasets import Dataset
 from PIL import Image
@@ -22,6 +32,12 @@ from cad_env.executor import execute_cadquery
 from cad_env.renderer import render_single_view
 from cad_env.vlm_agent import SYSTEM_PROMPT
 from grpo_reward_adapter import trl_cad_format_reward_fn, trl_grpo_3d_reward_fn
+
+DEFAULT_HF_MODEL = "Qwen/Qwen2.5-VL-3B-Instruct"
+UNSLOTH_4BIT_MODEL_MAP: dict[str, str] = {
+    "Qwen/Qwen2.5-VL-3B-Instruct": "unsloth/Qwen2.5-VL-3B-Instruct-bnb-4bit",
+    "Qwen/Qwen2.5-VL-7B-Instruct": "unsloth/Qwen2.5-VL-7B-Instruct-bnb-4bit",
+}
 
 USER_PROMPT = (
     "Reconstruct the 3D mechanical CAD solid shown in this image using Python `cadquery`. "
@@ -103,10 +119,16 @@ def _make_record(part_id: str, img: Image.Image, code: str) -> dict[str, Any] | 
     return {
         "part_id": part_id,
         "image": img.convert("RGB"),
-        # Raw conversational messages (TRL 1.20+ injects {"type": "image"} automatically from `image`)
+        # Structured multimodal blocks with unfilled {"type": "image"} placeholder work across both TRL & Unsloth
         "prompt": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": USER_PROMPT},
+            {"role": "system", "content": [{"type": "text", "text": SYSTEM_PROMPT}]},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image"},
+                    {"type": "text", "text": USER_PROMPT},
+                ],
+            },
         ],
         "gt_vertices": build.mesh.vertices.round(5).tolist(),
         "gt_faces": build.mesh.faces.tolist(),
@@ -183,9 +205,128 @@ def build_grpo_cad_dataset(
     return Dataset.from_list(records)
 
 
+def _vllm_available() -> bool:
+    if not sys.platform.startswith("linux"):
+        return False
+    return importlib.util.find_spec("vllm") is not None
+
+
+def _filter_grpo_kwargs(grpo_cls: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
+    """Filter `GRPOConfig` kwargs to those supported by the installed `trl` version."""
+    valid = set(inspect.signature(grpo_cls.__init__).parameters.keys())
+    if "kwargs" in valid:
+        return kwargs
+    return {k: v for k, v in kwargs.items() if k in valid}
+
+
+def create_unsloth_grpo_trainer(
+    dataset: Dataset,
+    model_id: str = DEFAULT_HF_MODEL,
+    output_dir: str | Path = "outputs/grpo_unsloth_qwen25_vl_3b",
+    num_generations: int = 4,
+    max_steps: int = 30,
+    learning_rate: float = 1.5e-5,
+    max_completion_length: int = 512,
+    max_seq_length: int = 2048,
+    lora_r: int = 16,
+    use_4bit: bool = True,
+    use_vllm: bool = True,
+    gpu_memory_utilization: float = 0.55,
+    push_to_hub_repo: str | None = None,
+):
+    """Instantiate Unsloth `FastVisionModel` + optional `vLLM` standby + `GRPOTrainer` for 10 GB+ GPUs."""
+    from unsloth import FastVisionModel
+    from trl import GRPOConfig, GRPOTrainer
+
+    resolved_model = (
+        UNSLOTH_4BIT_MODEL_MAP.get(model_id, model_id)
+        if use_4bit
+        else model_id
+    )
+    fast_inference = bool(use_vllm and _vllm_available() and torch.cuda.is_available())
+    print(
+        f"[Unsloth] Loading {resolved_model} "
+        f"(4bit={use_4bit}, vllm_fast_inference={fast_inference}, "
+        f"gpu_mem_util={gpu_memory_utilization:.2f}, standby={os.environ.get('UNSLOTH_VLLM_STANDBY')})"
+    )
+
+    load_kwargs: dict[str, Any] = {
+        "model_name": resolved_model,
+        "max_seq_length": max_seq_length,
+        "load_in_4bit": use_4bit,
+    }
+    from_pretrained_params = set(inspect.signature(FastVisionModel.from_pretrained).parameters.keys())
+    if "fast_inference" in from_pretrained_params:
+        load_kwargs["fast_inference"] = fast_inference
+    if fast_inference and "gpu_memory_utilization" in from_pretrained_params:
+        load_kwargs["gpu_memory_utilization"] = gpu_memory_utilization
+
+    model, processor = FastVisionModel.from_pretrained(**load_kwargs)
+
+    # Cap vision tokens (~128-320 patches) to keep 10 GB VRAM comfortable across G rollouts
+    if hasattr(processor, "image_processor") and processor.image_processor is not None:
+        if hasattr(processor.image_processor, "min_pixels"):
+            processor.image_processor.min_pixels = 128 * 28 * 28
+        if hasattr(processor.image_processor, "max_pixels"):
+            processor.image_processor.max_pixels = 320 * 28 * 28
+    if hasattr(processor, "tokenizer") and processor.tokenizer is not None:
+        processor.tokenizer.padding_side = "left"
+
+    model = FastVisionModel.get_peft_model(
+        model,
+        finetune_vision_layers=False,  # keep ViT frozen on 10 GB GPU (also required by vLLM VLM LoRA)
+        finetune_language_layers=True,
+        finetune_attention_modules=True,
+        finetune_mlp_modules=True,
+        r=lora_r,
+        lora_alpha=lora_r * 2,
+        lora_dropout=0.0,
+        bias="none",
+        use_gradient_checkpointing="unsloth",
+        random_state=3407,
+    )
+
+    bf16_ok = torch.cuda.is_available() and torch.cuda.is_bf16_supported()
+    raw_cfg: dict[str, Any] = {
+        "output_dir": str(output_dir),
+        "use_vllm": fast_inference,
+        "max_steps": max_steps,
+        "learning_rate": learning_rate,
+        "per_device_train_batch_size": 1,
+        "gradient_accumulation_steps": num_generations,
+        "num_generations": num_generations,
+        "max_prompt_length": max_seq_length - max_completion_length,
+        "max_completion_length": max_completion_length,
+        "temperature": 0.8,
+        "beta": 0.02,
+        "reward_weights": [1.0, 0.10],
+        "bf16": bf16_ok,
+        "fp16": (torch.cuda.is_available() and not bf16_ok),
+        "optim": "adamw_8bit" if use_4bit else "adamw_torch",
+        "logging_steps": 1,
+        "save_steps": max(10, max_steps // 4),
+        "report_to": "none",
+        "remove_unused_columns": False,
+    }
+    if push_to_hub_repo:
+        raw_cfg["push_to_hub"] = True
+        raw_cfg["hub_model_id"] = push_to_hub_repo
+        raw_cfg["hub_strategy"] = "every_save"
+
+    grpo_args = GRPOConfig(**_filter_grpo_kwargs(GRPOConfig, raw_cfg))
+
+    return GRPOTrainer(
+        model=model,
+        processing_class=processor,
+        reward_funcs=[trl_grpo_3d_reward_fn, trl_cad_format_reward_fn],
+        args=grpo_args,
+        train_dataset=dataset,
+    )
+
+
 def create_grpo_trainer(
     dataset: Dataset,
-    model_id: str = "Qwen/Qwen2.5-VL-3B-Instruct",
+    model_id: str = DEFAULT_HF_MODEL,
     output_dir: str | Path = "outputs/grpo_qwen25_vl_3b",
     num_generations: int = 4,
     max_steps: int = 30,
@@ -197,11 +338,9 @@ def create_grpo_trainer(
     vllm_gpu_memory_utilization: float = 0.45,
     push_to_hub_repo: str | None = None,
 ):
-    """Instantiate a QLoRA / bf16 LoRA `GRPOTrainer` (supports co-located vLLM weight sync & HF Hub checkpoints)."""
-    import importlib.util
-    import inspect
-    import transformers
+    """Instantiate a native HF QLoRA / bf16 LoRA `GRPOTrainer` (supports co-located vLLM & HF Hub sync)."""
     from peft import LoraConfig
+    import transformers
     from transformers import AutoProcessor, BitsAndBytesConfig
     from trl import GRPOConfig, GRPOTrainer
 
@@ -261,47 +400,41 @@ def create_grpo_trainer(
     if tf_major >= 5 and importlib.util.find_spec("triton") is None:
         model_init_kwargs["use_kernels"] = False
 
-    cfg_params = inspect.signature(GRPOConfig.__init__).parameters
-    extra_grpo_kwargs: dict[str, Any] = {}
+    raw_cfg: dict[str, Any] = {
+        "output_dir": str(output_dir),
+        "max_steps": max_steps,
+        "learning_rate": learning_rate,
+        "per_device_train_batch_size": 1,
+        "gradient_accumulation_steps": num_generations,
+        "num_generations": num_generations,
+        "max_completion_length": max_completion_length,
+        "temperature": 0.8,
+        "beta": 0.02,
+        "reward_weights": [1.0, 0.10],
+        "bf16": bf16_ok,
+        "fp16": (use_cuda and not bf16_ok),
+        "optim": "paged_adamw_8bit" if (use_cuda and use_4bit) else "adamw_torch",
+        "gradient_checkpointing": True,
+        "gradient_checkpointing_kwargs": {"use_reentrant": False},
+        "logging_steps": 1,
+        "save_steps": max(10, max_steps // 4),
+        "report_to": "none",
+        "remove_unused_columns": False,
+        "model_init_kwargs": model_init_kwargs,
+    }
     if use_vllm:
-        extra_grpo_kwargs["use_vllm"] = True
-        if "vllm_mode" in cfg_params:
-            extra_grpo_kwargs["vllm_mode"] = "colocate"
-        if "vllm_gpu_memory_utilization" in cfg_params:
-            extra_grpo_kwargs["vllm_gpu_memory_utilization"] = vllm_gpu_memory_utilization
+        raw_cfg["use_vllm"] = True
+        raw_cfg["vllm_mode"] = "colocate"
+        raw_cfg["vllm_gpu_memory_utilization"] = vllm_gpu_memory_utilization
 
     if push_to_hub_repo:
-        extra_grpo_kwargs["push_to_hub"] = True
-        extra_grpo_kwargs["hub_model_id"] = push_to_hub_repo
-        if "hub_strategy" in cfg_params:
-            extra_grpo_kwargs["hub_strategy"] = "every_save"
+        raw_cfg["push_to_hub"] = True
+        raw_cfg["hub_model_id"] = push_to_hub_repo
+        raw_cfg["hub_strategy"] = "every_save"
 
-    # generation_batch_size = per_device_train_batch_size * gradient_accumulation_steps = 1 * G = G
-    grpo_args = GRPOConfig(
-        output_dir=str(output_dir),
-        max_steps=max_steps,
-        learning_rate=learning_rate,
-        per_device_train_batch_size=1,
-        gradient_accumulation_steps=num_generations,
-        num_generations=num_generations,
-        max_completion_length=max_completion_length,
-        temperature=0.8,
-        beta=0.02,
-        reward_weights=[1.0, 0.10],
-        bf16=bf16_ok,
-        fp16=(use_cuda and not bf16_ok),
-        optim="paged_adamw_8bit" if (use_cuda and use_4bit) else "adamw_torch",
-        gradient_checkpointing=True,
-        gradient_checkpointing_kwargs={"use_reentrant": False},
-        logging_steps=1,
-        save_steps=max(10, max_steps // 4),
-        report_to="none",
-        remove_unused_columns=False,
-        model_init_kwargs=model_init_kwargs,
-        **extra_grpo_kwargs,
-    )
+    grpo_args = GRPOConfig(**_filter_grpo_kwargs(GRPOConfig, raw_cfg))
 
-    trainer = GRPOTrainer(
+    return GRPOTrainer(
         model=model_id,
         reward_funcs=[trl_grpo_3d_reward_fn, trl_cad_format_reward_fn],
         args=grpo_args,
@@ -310,13 +443,27 @@ def create_grpo_trainer(
         quantization_config=quant_config,
         peft_config=peft_config,
     )
-    return trainer
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Single-turn QLoRA GRPO Image-to-CAD trainer (TRL)")
-    parser.add_argument("--model", default="Qwen/Qwen2.5-VL-3B-Instruct", help="Base VLM model ID or local path")
+    parser = argparse.ArgumentParser(description="Single-turn QLoRA GRPO Image-to-CAD trainer (Unsloth / TRL)")
+    parser.add_argument("--model", default=DEFAULT_HF_MODEL, help="Base VLM model ID or local path")
     parser.add_argument("--output-dir", default="outputs/grpo_qwen25_vl_3b", help="Checkpoint output directory")
+    parser.add_argument(
+        "--unsloth",
+        "--use-unsloth",
+        dest="unsloth",
+        action="store_true",
+        help="Use Unsloth FastVisionModel (+ vLLM standby in WSL2/Linux/Vast.ai)",
+    )
+    parser.add_argument("--no-vllm", action="store_true", help="Disable vLLM fast_inference in --unsloth mode")
+    parser.add_argument(
+        "--gpu-memory-utilization",
+        type=float,
+        default=0.55,
+        help="vLLM GPU memory fraction (0.55 leaves headroom for Windows desktop apps on 10 GB VRAM)",
+    )
+    parser.add_argument("--max-seq-length", type=int, default=2048, help="Max context window for Unsloth")
     parser.add_argument("--num-hf-samples", type=int, default=24, help="Streamed GenCAD-Code parts to compile")
     parser.add_argument("--synthetic-only", action="store_true", help="Train on local synthetic CAD parts only")
     parser.add_argument("--num-generations", type=int, default=4, help="GRPO group size G (>=2)")
@@ -328,7 +475,7 @@ def main() -> None:
     parser.add_argument(
         "--use-vllm",
         action="store_true",
-        help="Use co-located vLLM rollout engine with per-step online weight sync (recommended on >=40 GB Vast.ai GPUs)",
+        help="Use co-located TRL vLLM rollout engine in non-Unsloth mode (recommended on >=40 GB Vast.ai GPUs)",
     )
     parser.add_argument(
         "--push-to-hub",
@@ -366,25 +513,46 @@ def main() -> None:
             completions=[[{"role": "assistant", "content": dummy_good}], dummy_bad, dummy_crash]
         )
         print(f"[Validate] Dataset rows: {len(dataset)} | Columns: {dataset.column_names}")
+        print(f"[Validate] Unsloth active: {args.unsloth} | vLLM available: {_vllm_available()}")
         print(f"[Validate] 3D rewards (exact / box / crash): {[round(x, 4) for x in r_3d]}")
         print(f"[Validate] Format rewards (exact / box / crash): {[round(x, 4) for x in r_fmt]}")
         print(f"[Validate] Logged 3D metrics: {metrics}")
         return
 
-    trainer = create_grpo_trainer(
-        dataset=dataset,
-        model_id=args.model,
-        output_dir=args.output_dir,
-        num_generations=args.num_generations,
-        max_steps=args.max_steps,
-        learning_rate=args.lr,
-        max_completion_length=args.max_completion_length,
-        lora_r=args.lora_r,
-        use_4bit=not args.no_4bit,
-        use_vllm=args.use_vllm,
-        push_to_hub_repo=args.push_to_hub,
-    )
-    print(f"[GRPO] Starting LoRA GRPO training on {len(dataset)} CAD parts (G={args.num_generations}) ...")
+    if args.unsloth:
+        trainer = create_unsloth_grpo_trainer(
+            dataset=dataset,
+            model_id=args.model,
+            output_dir=args.output_dir,
+            num_generations=args.num_generations,
+            max_steps=args.max_steps,
+            learning_rate=args.lr,
+            max_completion_length=args.max_completion_length,
+            max_seq_length=args.max_seq_length,
+            lora_r=args.lora_r,
+            use_4bit=not args.no_4bit,
+            use_vllm=not args.no_vllm,
+            gpu_memory_utilization=args.gpu_memory_utilization,
+            push_to_hub_repo=args.push_to_hub,
+        )
+    else:
+        trainer = create_grpo_trainer(
+            dataset=dataset,
+            model_id=args.model,
+            output_dir=args.output_dir,
+            num_generations=args.num_generations,
+            max_steps=args.max_steps,
+            learning_rate=args.lr,
+            max_completion_length=args.max_completion_length,
+            lora_r=args.lora_r,
+            use_4bit=not args.no_4bit,
+            use_vllm=args.use_vllm,
+            vllm_gpu_memory_utilization=args.gpu_memory_utilization,
+            push_to_hub_repo=args.push_to_hub,
+        )
+
+    mode_label = "Unsloth FastVisionModel" if args.unsloth else "HF PEFT LoRA"
+    print(f"[GRPO] Starting {mode_label} GRPO training on {len(dataset)} CAD parts (G={args.num_generations}) ...")
     resume_arg: bool | str | None = None
     if args.resume_from_checkpoint:
         resume_arg = True if args.resume_from_checkpoint.lower() == "true" else args.resume_from_checkpoint
