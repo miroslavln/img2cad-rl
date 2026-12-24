@@ -1,0 +1,12 @@
+.git
+.venv
+__pycache__
+*.pyc
+outputs/
+*.step
+*.stl
+*.glb
+*.blend
+*.blend1
+.pytest_cache
+.mypy_cache

@@ -8,11 +8,31 @@ Minimal, fast CPU-only RL environment and verifiable 3D reward evaluator for tra
 - `cad_env/reward.py` — Staged verifiable 3D reward ($R_{\text{valid}}$, $R_{\text{coarse}}$, 3D Voxel IoU, and Surface Chamfer Distance).
 - `cad_env/env.py` — Stateful multi-turn `ImageToCADEnv` returning compiler feedback + 4-view PNG observations each turn.
 - `mcp_server.py` — `FastMCP` server exposing `run_cad_script` (returns geometry diagnostics + 4-view `MCPImage`).
-- `grpo_reward_adapter.py` — Drop-in reward adapter for Hugging Face `TRL` `GRPOTrainer`.
+- `grpo_reward_adapter.py` — Drop-in reward adapter for Hugging Face `TRL` `GRPOTrainer` (Arrow mesh/code ground-truth resolution, syntax format shaping, and 3D IoU/Chamfer telemetry).
+- `train_grpo.py` — QLoRA / `bf16` LoRA `GRPOTrainer` sampler + policy optimizer (10 GB local QLoRA or Vast.ai `--no-4bit --use-vllm` fast rollout sync + `--push-to-hub`).
+- `cad_env/vlm_agent.py` — Local Hugging Face `Qwen2.5-VL` CAD agent (auto 4-bit NF4 / `bf16` VRAM-aware loader + `--lora-adapter` support).
+- `run_vlm_rollout.py` — Live multi-turn `Qwen/Qwen2.5-VL-*` rollout on synthetic + streamed `CADCODER/GenCAD-Code` targets, saving `.step` solids, per-turn scripts, and visual montages.
+- `blender_env/headless_blender.py` — Headless `blender -b` GPU Cycles OptiX renderer, BVH mesh-collision & floor-support physics verifier, and write-through CC0 Poly Haven HDRI cache.
+- `docker/Dockerfile.vast` & `vast/` — Turnkey Vast.ai CUDA 12.4 + Headless Blender 4.2 LTS Docker image, GHCR publish workflow, and Vast.ai CLI deployment scripts.
 - `run_demo.py` — Streams real pairs from `CADCODER/GenCAD-Code` on Hugging Face and runs a 4-turn self-correcting CAD episode.
 
 ## Quickstart
 ```bash
 .venv/bin/python run_demo.py
+.venv/bin/python run_vlm_rollout.py --model Qwen/Qwen2.5-VL-3B-Instruct --max-turns 4
+.venv/bin/python train_grpo.py --model Qwen/Qwen2.5-VL-3B-Instruct --num-generations 4 --max-steps 30
 .venv/bin/python mcp_server.py
+```
+
+## Vast.ai Scaling (Docker + Headless Blender + GRPO)
+```powershell
+# 1. Build & push locally (with Docker Desktop running) OR push to GitHub main to trigger .github/workflows/docker-publish.yml
+.\vast\build_and_push.ps1 -ImageTag ghcr.io/miroslavln/img2cad-rl:vast-latest
+
+# 2. Search & rent a 48 GB+ Vast.ai GPU (auto-enables bf16 + vLLM + HF Hub LoRA sync)
+.\vast\deploy_vast.ps1 -SearchOnly
+.\vast\deploy_vast.ps1 -OfferId <ID> -PushToHubRepo miroslavln/qwen25-vl-7b-cad-grpo-lora
+
+# 3. Run the Vast.ai-trained LoRA adapter locally on your RTX 3080
+.\.venv\Scripts\python.exe run_vlm_rollout.py --model Qwen/Qwen2.5-VL-7B-Instruct --quantization 4bit --lora-adapter miroslavln/qwen25-vl-7b-cad-grpo-lora
 ```

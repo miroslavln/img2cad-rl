@@ -51,10 +51,24 @@ def _run_one_job(
     try:
         import cadquery as cq
 
-        ns: dict[str, Any] = {"__builtins__": __builtins__}
+        shown_objects: list[Any] = []
+
+        def _noop_show_object(obj: Any = None, *args: Any, **kwargs: Any) -> None:
+            if obj is not None:
+                shown_objects.append(obj)
+
+        ns: dict[str, Any] = {
+            "__builtins__": __builtins__,
+            "show_object": _noop_show_object,
+            "debug": _noop_show_object,
+        }
         exec(compile(code, "<cad_agent_script>", "exec"), ns, ns)
 
         target = _extract_cq_shape(ns)
+        if target is None and shown_objects:
+            last_shown = shown_objects[-1]
+            if isinstance(last_shown, (cq.Workplane, cq.Shape, cq.Assembly)):
+                target = last_shown
         if target is None:
             return {
                 "ok": False,
@@ -96,13 +110,21 @@ def _run_one_job(
             "step_path": step_out,
         }
     except Exception as exc:  # noqa: BLE001
+        code_lines = code.splitlines()
+        loc_hint = ""
+        for frame in reversed(traceback.extract_tb(exc.__traceback__)):
+            if frame.filename == "<cad_agent_script>" and frame.lineno:
+                src = code_lines[frame.lineno - 1].strip() if 0 < frame.lineno <= len(code_lines) else ""
+                loc_hint = f"Line {frame.lineno}: `{src}`\n"
+                break
         tb_lines = traceback.format_exception_only(type(exc), exc)
-        return {"ok": False, "error": "".join(tb_lines).strip()}
+        return {"ok": False, "error": (loc_hint + "".join(tb_lines)).strip()}
 
 
 def _persistent_worker_loop(req_q: mp.Queue, res_q: mp.Queue) -> None:
     import cadquery  # noqa: F401 - warm OpenCascade once at worker startup
 
+    res_q.put({"ready": True})
     while True:
         job = req_q.get()
         if job is None:
@@ -114,8 +136,9 @@ def _persistent_worker_loop(req_q: mp.Queue, res_q: mp.Queue) -> None:
 class _WarmCADWorker:
     """Keeps a spawned OpenCascade worker warm across RL turns; respawns cleanly on timeout."""
 
-    def __init__(self) -> None:
+    def __init__(self, startup_timeout_s: float = 60.0) -> None:
         self._ctx = mp.get_context("spawn")
+        self._startup_timeout_s = startup_timeout_s
         self._req_q: Optional[mp.Queue] = None
         self._res_q: Optional[mp.Queue] = None
         self._proc: Optional[mp.Process] = None
@@ -131,6 +154,14 @@ class _WarmCADWorker:
             daemon=True,
         )
         self._proc.start()
+        try:
+            handshake = self._res_q.get(timeout=self._startup_timeout_s)
+            if not (isinstance(handshake, dict) and handshake.get("ready")):
+                self._kill()
+                raise RuntimeError("CAD worker failed startup handshake.")
+        except Exception:
+            self._kill()
+            raise
 
     def _kill(self) -> None:
         if self._proc is not None:

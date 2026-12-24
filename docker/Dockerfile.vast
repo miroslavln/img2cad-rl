@@ -1,0 +1,82 @@
+# Vast.ai GRPO RL Image: CUDA 12.4 + PyTorch 2.6 + vLLM + CadQuery + Headless Blender 4.2 LTS (Cycles OptiX & EGL)
+FROM pytorch/pytorch:2.6.0-cuda12.4-cudnn9-devel
+
+ARG DEBIAN_FRONTEND=noninteractive
+ARG BLENDER_MAJOR=4.2
+ARG BLENDER_VERSION=4.2.8
+
+# Enable NVIDIA compute + headless graphics/OptiX/EGL capabilities on Vast.ai hosts
+ENV NVIDIA_VISIBLE_DEVICES=all \
+    NVIDIA_DRIVER_CAPABILITIES=all,compute,utility,graphics \
+    PYOPENGL_PLATFORM=egl \
+    __GLX_VENDOR_LIBRARY_NAME=nvidia \
+    HF_HOME=/workspace/.cache/huggingface \
+    BLENDER_ASSET_CACHE=/workspace/.cache/blender_assets \
+    PYTHONUNBUFFERED=1
+
+# System packages for headless Blender (Cycles OptiX/CUDA + EEVEE EGL/Xvfb), OpenCascade (CadQuery), and Vast.ai SSH/rsync
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        git \
+        jq \
+        libegl1 \
+        libegl-mesa0 \
+        libfontconfig1 \
+        libgl1 \
+        libglvnd0 \
+        libglu1-mesa \
+        libgomp1 \
+        libsm6 \
+        libx11-6 \
+        libxcursor1 \
+        libxext6 \
+        libxfixes3 \
+        libxi6 \
+        libxinerama1 \
+        libxkbcommon0 \
+        libxrandr2 \
+        libxrender1 \
+        libxxf86vm1 \
+        openssh-server \
+        rsync \
+        tmux \
+        wget \
+        xvfb \
+        xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Headless Blender 4.2 LTS (official NLUUG Tier-1 mirror avoids download.blender.org CDN 403 on curl)
+RUN (curl -fL --retry 3 "https://ftp.nluug.nl/pub/graphics/blender/release/Blender${BLENDER_MAJOR}/blender-${BLENDER_VERSION}-linux-x64.tar.xz" \
+        -o /tmp/blender.tar.xz \
+    || curl -fL --retry 3 "https://mirrors.dotsrc.org/blender/release/Blender${BLENDER_MAJOR}/blender-${BLENDER_VERSION}-linux-x64.tar.xz" \
+        -o /tmp/blender.tar.xz) \
+    && mkdir -p /opt/blender \
+    && tar -xJf /tmp/blender.tar.xz -C /opt/blender --strip-components=1 \
+    && rm -f /tmp/blender.tar.xz \
+    && ln -sf /opt/blender/blender /usr/local/bin/blender \
+    && blender --background --version
+
+WORKDIR /workspace/img2cad-rl
+
+# Install Python RL, VLM, vLLM, CadQuery, and Vast.ai dependencies in a single pass (avoids duplicate PyTorch layers)
+COPY requirements.txt /workspace/img2cad-rl/requirements.txt
+RUN pip install --no-cache-dir --upgrade pip && \
+    pip install --no-cache-dir \
+        -r /workspace/img2cad-rl/requirements.txt \
+        "vllm>=0.7.3" \
+        "hf_transfer>=0.1.9" \
+        "vastai" \
+        "wandb" \
+        "requests"
+
+ENV HF_HUB_ENABLE_HF_TRANSFER=1
+
+# Copy project code
+COPY . /workspace/img2cad-rl/
+RUN chmod +x /workspace/img2cad-rl/docker/entrypoint_vast.sh /workspace/img2cad-rl/vast/onstart_train.sh
+
+EXPOSE 22 6006 8000
+
+ENTRYPOINT ["/workspace/img2cad-rl/docker/entrypoint_vast.sh"]
+CMD ["bash"]

@@ -7,3 +7,11 @@ matplotlib
 datasets
 huggingface_hub
 mcp
+torch
+torchvision
+transformers
+accelerate
+qwen-vl-utils
+bitsandbytes
+peft
+trl
