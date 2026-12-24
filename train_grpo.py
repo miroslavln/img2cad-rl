@@ -685,6 +685,17 @@ def main() -> None:
         help="Resume training from an existing checkpoint directory or 'true'",
     )
     parser.add_argument(
+        "--num-procedural-variations",
+        type=int,
+        default=0,
+        help="Extra parameterized procedural PBR Blender scenes to generate alongside the 6 seed scenes (e.g. 48 for Phase 2)",
+    )
+    parser.add_argument(
+        "--include-text-prompt",
+        action="store_true",
+        help="Include scene text descriptions & keyword checks alongside target images (default: pure Image -> Blender)",
+    )
+    parser.add_argument(
         "--validate-pipeline",
         action="store_true",
         help="Compile dataset and verify Arrow -> 3D reward + format reward pipeline without downloading VLM weights",
@@ -700,6 +711,8 @@ def main() -> None:
             num_hf_samples=hf_count,
             hf_dataset_id=args.blender_dataset,
             include_procedural=True,
+            num_procedural_variations=args.num_procedural_variations,
+            image_only=not args.include_text_prompt,
         )
         active_reward_funcs = [trl_grpo_blender_reward_fn, trl_blender_format_reward_fn]
     else:

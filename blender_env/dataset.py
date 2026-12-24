@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import io
+import random
 import re
 import tempfile
 from pathlib import Path
@@ -17,7 +18,7 @@ from PIL import Image
 
 from .headless_blender import execute_headless_blender
 
-BLENDER_SYSTEM_PROMPT = """You are an expert 3D technical artist writing Blender 4.2 Python (`bpy`) scripts to reconstruct 3D environments and objects from target images and instructions.
+BLENDER_SYSTEM_PROMPT = """You are an expert 3D technical artist writing Blender 4.2 Python (`bpy`) scripts to reconstruct 3D environments and objects directly from a target image.
 
 Rules:
 1. Output ONLY one executable Python block fenced with ```python ... ``` starting with `import bpy, math`.
@@ -27,7 +28,7 @@ Rules:
    - Assign named PBR materials (`bpy.data.materials.new(...)`, `use_nodes=True`, `Principled BSDF`) with descriptive object and material names.
    - Include world sky / sun / area lighting (`bpy.data.lights.new(..., type="SUN")`) and a clear unoccluded camera (`bpy.context.scene.camera`) framed on the scene.
 4. Never call `bpy.ops.wm.quit_blender()` or `bpy.ops.render.render()` — the evaluation harness renders and checks physics automatically.
-5. Keep the script compact (under 35 lines, no comments or prose outside the ```python ... ``` block) and always close the final ``` fence.
+5. Keep the script clean and complete (no prose outside the ```python ... ``` block), always include world/sun lighting and camera setup, and always close the final ``` fence.
 """
 
 _SEED_HELPER = """import bpy, math
@@ -205,6 +206,7 @@ def _compile_blender_record(
     image_size: int = 256,
     samples: int = 12,
     auto_light: bool = True,
+    image_only: bool = True,
 ) -> dict[str, Any] | None:
     with tempfile.TemporaryDirectory(prefix="bld_ds_") as tmp:
         out_png = Path(tmp) / "target.png"
@@ -221,11 +223,20 @@ def _compile_blender_record(
         png_bytes = out_png.read_bytes()
         img = Image.open(io.BytesIO(png_bytes)).convert("RGB")
 
-    user_text = (
-        f"Instruction: {instruction}\n\n"
-        "Reconstruct the 3D Blender scene shown in the target image and instruction using Python `bpy`. "
-        "Output a single ```python ... ``` block."
-    )
+    if image_only:
+        user_text = (
+            "Reconstruct the 3D Blender scene shown in this target image using Python `bpy`. "
+            "Output a single ```python ... ``` block."
+        )
+        req_keywords: list[str] = []
+    else:
+        user_text = (
+            f"Instruction: {instruction}\n\n"
+            "Reconstruct the 3D Blender scene shown in the target image and instruction using Python `bpy`. "
+            "Output a single ```python ... ``` block."
+        )
+        req_keywords = keywords
+
     return {
         "part_id": scene_id,
         "image": img,
@@ -239,28 +250,212 @@ def _compile_blender_record(
                 ],
             },
         ],
-        "scene_prompt": instruction,
+        "scene_prompt": "" if image_only else instruction,
         "target_png_bytes": png_bytes,
         "min_objects": max(1, min(res.mesh_count, 8)),
         "min_materials": max(1, min(res.material_count, 5)),
-        "required_keywords": keywords,
+        "required_keywords": req_keywords,
         "auto_light": auto_light,
         "gt_code": bpy_code.strip(),
     }
+
+
+_MATERIAL_PALETTES: list[tuple[str, tuple[float, float, float], float, float]] = [
+    ("oak wood", (0.58, 0.34, 0.16), 0.0, 0.38),
+    ("walnut wood", (0.34, 0.20, 0.11), 0.0, 0.34),
+    ("maple wood", (0.68, 0.50, 0.28), 0.0, 0.42),
+    ("teal fabric", (0.14, 0.44, 0.52), 0.0, 0.68),
+    ("emerald velvet", (0.12, 0.42, 0.28), 0.0, 0.72),
+    ("terracotta clay", (0.76, 0.34, 0.22), 0.0, 0.56),
+    ("navy linen", (0.15, 0.24, 0.44), 0.0, 0.74),
+    ("ochre fabric", (0.78, 0.54, 0.18), 0.0, 0.65),
+    ("crimson enamel", (0.76, 0.14, 0.16), 0.45, 0.24),
+    ("cobalt ceramic", (0.16, 0.40, 0.84), 0.25, 0.20),
+    ("brushed brass", (0.90, 0.68, 0.22), 0.92, 0.16),
+    ("polished gold", (0.95, 0.76, 0.24), 0.95, 0.12),
+    ("aged bronze", (0.78, 0.48, 0.20), 0.88, 0.20),
+    ("brushed steel", (0.42, 0.45, 0.50), 0.90, 0.24),
+    ("warm limestone", (0.74, 0.70, 0.63), 0.0, 0.72),
+    ("dark granite", (0.28, 0.30, 0.34), 0.0, 0.48),
+    ("white marble", (0.86, 0.85, 0.83), 0.0, 0.26),
+]
+
+_FLOOR_PALETTES: list[tuple[str, tuple[float, float, float], float]] = [
+    ("slate", (0.20, 0.22, 0.25), 0.60),
+    ("hardwood", (0.48, 0.34, 0.20), 0.46),
+    ("concrete", (0.30, 0.31, 0.33), 0.75),
+    ("travertine", (0.64, 0.60, 0.52), 0.55),
+    ("mossy stone", (0.24, 0.33, 0.20), 0.85),
+]
+
+_SKY_PALETTES: list[tuple[str, tuple[float, float, float], float]] = [
+    ("daylight", (0.46, 0.54, 0.68), 4.2),
+    ("warm afternoon", (0.58, 0.50, 0.42), 4.6),
+    ("soft studio", (0.44, 0.46, 0.52), 3.8),
+    ("crisp morning", (0.52, 0.62, 0.74), 4.0),
+]
+
+
+def generate_procedural_blender_scenes(num_variations: int = 24, seed: int = 42) -> list[dict[str, Any]]:
+    """Generate parameterized, physically grounded, zero-collision PBR scenes for Phase 2 diversity."""
+    if num_variations <= 0:
+        return []
+    rng = random.Random(seed)
+    generated: list[dict[str, Any]] = []
+    metals = [m for m in _MATERIAL_PALETTES if m[2] >= 0.4]
+    woods = [m for m in _MATERIAL_PALETTES if "wood" in m[0]]
+    fabrics = [m for m in _MATERIAL_PALETTES if any(t in m[0] for t in ("fabric", "velvet", "linen", "clay"))]
+    stones = [m for m in _MATERIAL_PALETTES if any(t in m[0] for t in ("limestone", "granite", "marble"))]
+
+    for idx in range(num_variations):
+        template = idx % 4
+        fl_name, fl_rgb, fl_rough = rng.choice(_FLOOR_PALETTES)
+        sky_name, sky_rgb, sun_e = rng.choice(_SKY_PALETTES)
+        cam_x = round(rng.uniform(3.8, 4.7), 2)
+        cam_y = round(rng.uniform(-4.8, -3.9), 2)
+        cam_z = round(rng.uniform(2.6, 3.3), 2)
+
+        if template == 0:
+            # Parameterized dining nook
+            tw = round(rng.uniform(1.3, 1.8), 2)
+            td = round(rng.uniform(0.85, 1.1), 2)
+            th = round(rng.uniform(0.72, 0.82), 2)
+            vr = round(rng.uniform(0.16, 0.24), 2)
+            w_name, w_rgb, w_met, w_rough = rng.choice(woods)
+            c_name, c_rgb, c_met, c_rough = rng.choice(fabrics)
+            v_name, v_rgb, v_met, v_rough = rng.choice(metals)
+            cx = round(tw / 2.0 + 0.42, 2)
+            script = (
+                _SEED_HELPER
+                + f"""
+add_box("RoomFloor", (0, 0, -0.05), (7.5, 7.5, 0.10), make_mat("FloorMat", {fl_rgb}, roughness={fl_rough}))
+add_box("BackWall", (0, 2.2, 1.4), (7.5, 0.16, 2.8), make_mat("WallMat", (0.78, 0.76, 0.72), roughness=0.75))
+add_box("DiningTable", (0, 0, {th / 2.0:.3f}), ({tw}, {td}, {th}), make_mat("TableMat", {w_rgb}, metallic={w_met}, roughness={w_rough}))
+chair_m = make_mat("ChairMat", {c_rgb}, metallic={c_met}, roughness={c_rough})
+add_box("ChairLeft", ({-cx}, 0, 0.26), (0.50, 0.50, 0.52), chair_m)
+add_box("ChairRight", ({cx}, 0, 0.26), (0.50, 0.50, 0.52), chair_m)
+add_sphere("CenterVase", (0, 0, {th + vr:.3f}), {vr}, make_mat("VaseMat", {v_rgb}, metallic={v_met}, roughness={v_rough}))
+setup_light_cam(sky={sky_rgb}, sun_e={sun_e}, cam_loc=({cam_x}, {cam_y}, {cam_z}), target=(0.0, 0.0, 0.8))
+"""
+            )
+            instruction = (
+                f"Create a {sky_name} dining nook with a {fl_name} floor, plaster back wall, "
+                f"{w_name} table, two {c_name} chairs, and a {v_name} spherical centerpiece vase on the table."
+            )
+            keywords = ["floor", "table", "chair", "vase"]
+        elif template == 1:
+            # Parameterized stepped gallery pedestals
+            h1 = round(rng.uniform(0.45, 0.80), 2)
+            h2 = round(rng.uniform(0.90, 1.25), 2)
+            h3 = round(rng.uniform(0.40, 0.75), 2)
+            r1 = round(rng.uniform(0.22, 0.30), 2)
+            r2 = round(rng.uniform(0.28, 0.36), 2)
+            r3 = round(rng.uniform(0.22, 0.30), 2)
+            p_name, p_rgb, p_met, p_rough = rng.choice(stones)
+            s1_name, s1_rgb, s1_met, s1_rough = rng.choice(metals + fabrics)
+            s2_name, s2_rgb, s2_met, s2_rough = rng.choice(metals)
+            s3_name, s3_rgb, s3_met, s3_rough = rng.choice(fabrics + metals)
+            script = (
+                _SEED_HELPER
+                + f"""
+ped = make_mat("PedestalMat", {p_rgb}, metallic={p_met}, roughness={p_rough})
+add_box("GalleryFloor", (0, 0, -0.05), (8.0, 8.0, 0.10), make_mat("FloorMat", {fl_rgb}, roughness={fl_rough}))
+add_cyl("PedestalLeft", (-1.25, 0.15, {h1 / 2.0:.3f}), 0.40, {h1}, ped)
+add_cyl("PedestalCenter", (0.0, 0.0, {h2 / 2.0:.3f}), 0.46, {h2}, ped)
+add_cyl("PedestalRight", (1.25, 0.15, {h3 / 2.0:.3f}), 0.40, {h3}, ped)
+add_sphere("SculptLeft", (-1.25, 0.15, {h1 + r1:.3f}), {r1}, make_mat("LeftMat", {s1_rgb}, metallic={s1_met}, roughness={s1_rough}))
+add_sphere("SculptCenter", (0.0, 0.0, {h2 + r2:.3f}), {r2}, make_mat("CenterMat", {s2_rgb}, metallic={s2_met}, roughness={s2_rough}))
+add_sphere("SculptRight", (1.25, 0.15, {h3 + r3:.3f}), {r3}, make_mat("RightMat", {s3_rgb}, metallic={s3_met}, roughness={s3_rough}))
+setup_light_cam(sky={sky_rgb}, sun_e={sun_e}, cam_loc=({cam_x}, {cam_y}, {cam_z}), target=(0.0, 0.0, 0.9))
+"""
+            )
+            instruction = (
+                f"Create a {sky_name} museum gallery with a {fl_name} floor and three stepped {p_name} "
+                f"cylindrical pedestals holding {s1_name}, {s2_name}, and {s3_name} spherical sculptures."
+            )
+            keywords = ["floor", "pedestal", "sculpt"]
+        elif template == 2:
+            # Parameterized courtyard arch & monument
+            ph = round(rng.uniform(1.9, 2.4), 2)
+            span = round(rng.uniform(1.05, 1.35), 2)
+            plinth_h = round(rng.uniform(0.55, 0.85), 2)
+            orb_r = round(rng.uniform(0.28, 0.38), 2)
+            st_name, st_rgb, st_met, st_rough = rng.choice(stones)
+            pl_name, pl_rgb, pl_met, pl_rough = rng.choice(stones)
+            ob_name, ob_rgb, ob_met, ob_rough = rng.choice(metals)
+            script = (
+                _SEED_HELPER
+                + f"""
+stone = make_mat("StoneMat", {st_rgb}, metallic={st_met}, roughness={st_rough})
+add_box("CourtyardFloor", (0, 0, -0.05), (8.0, 8.0, 0.10), make_mat("FloorMat", {fl_rgb}, roughness={fl_rough}))
+add_cyl("LeftPillar", ({-span}, 0.45, {ph / 2.0:.3f}), 0.24, {ph}, stone)
+add_cyl("RightPillar", ({span}, 0.45, {ph / 2.0:.3f}), 0.24, {ph}, stone)
+add_box("ArchLintel", (0.0, 0.45, {ph + 0.18:.3f}), ({round(span * 2.0 + 0.65, 2)}, 0.56, 0.36), stone)
+add_cyl("CenterPlinth", (0.0, -0.45, {plinth_h / 2.0:.3f}), 0.44, {plinth_h}, make_mat("PlinthMat", {pl_rgb}, metallic={pl_met}, roughness={pl_rough}))
+add_sphere("MonumentOrb", (0.0, -0.45, {plinth_h + orb_r:.3f}), {orb_r}, make_mat("OrbMat", {ob_rgb}, metallic={ob_met}, roughness={ob_rough}))
+setup_light_cam(sky={sky_rgb}, sun_e={sun_e}, cam_loc=({cam_x}, {cam_y}, {cam_z}), target=(0.0, 0.0, 1.05))
+"""
+            )
+            instruction = (
+                f"Build a {sky_name} courtyard monument on a {fl_name} plaza with two {st_name} pillars "
+                f"supporting an arch lintel, plus a {pl_name} plinth topped by a {ob_name} orb."
+            )
+            keywords = ["floor", "pillar", "lintel", "plinth", "orb"]
+        else:
+            # Parameterized living lounge
+            sf_name, sf_rgb, sf_met, sf_rough = rng.choice(fabrics)
+            tb_name, tb_rgb, tb_met, tb_rough = rng.choice(woods)
+            lp_name, lp_rgb, lp_met, lp_rough = rng.choice(metals)
+            sw = round(rng.uniform(1.9, 2.4), 2)
+            script = (
+                _SEED_HELPER
+                + f"""
+sofa_m = make_mat("SofaMat", {sf_rgb}, metallic={sf_met}, roughness={sf_rough})
+lamp_m = make_mat("LampMetalMat", {lp_rgb}, metallic={lp_met}, roughness={lp_rough})
+add_box("LoungeFloor", (0, 0, -0.05), (7.5, 7.5, 0.10), make_mat("FloorMat", {fl_rgb}, roughness={fl_rough}))
+add_box("SofaSeat", (0.0, 1.15, 0.22), ({sw}, 0.85, 0.44), sofa_m)
+add_box("SofaBackrest", (0.0, 1.48, 0.68), ({sw}, 0.20, 0.48), sofa_m)
+add_box("CoffeeTable", (0.0, -0.15, 0.20), (1.3, 0.65, 0.40), make_mat("TableMat", {tb_rgb}, metallic={tb_met}, roughness={tb_rough}))
+add_cyl("LampBase", ({round(sw / 2.0 + 0.45, 2)}, 1.15, 0.04), 0.22, 0.08, lamp_m)
+add_cyl("LampPole", ({round(sw / 2.0 + 0.45, 2)}, 1.15, 0.83), 0.04, 1.50, lamp_m)
+add_cyl("LampShade", ({round(sw / 2.0 + 0.45, 2)}, 1.15, 1.76), 0.28, 0.36, make_mat("ShadeMat", (0.94, 0.90, 0.80), roughness=0.6))
+setup_light_cam(sky={sky_rgb}, sun_e={sun_e}, cam_loc=({cam_x}, {cam_y}, {cam_z}), target=(0.2, 0.5, 0.65))
+"""
+            )
+            instruction = (
+                f"Design a {sky_name} living room lounge with a {fl_name} floor, {sf_name} sofa and backrest, "
+                f"low {tb_name} coffee table, and a {lp_name} standing floor lamp."
+            )
+            keywords = ["floor", "sofa", "table", "lamp"]
+
+        generated.append(
+            {
+                "scene_id": f"proc_var_{idx:03d}",
+                "instruction": instruction,
+                "keywords": keywords,
+                "script": script,
+            }
+        )
+    return generated
 
 
 def build_grpo_blender_dataset(
     num_hf_samples: int = 16,
     hf_dataset_id: str = "FreedomIntelligence/BlendNet",
     include_procedural: bool = True,
+    num_procedural_variations: int = 0,
     image_size: int = 256,
     samples: int = 12,
+    image_only: bool = True,
 ) -> Dataset:
     """Build an Arrow Dataset of `(image, prompt, target_png_bytes, scene_spec)` rows for Blender GRPO training."""
     records: list[dict[str, Any]] = []
 
     if include_procedural:
-        for item in PROCEDURAL_BLENDER_SCENES:
+        proc_items = list(PROCEDURAL_BLENDER_SCENES) + generate_procedural_blender_scenes(
+            num_variations=num_procedural_variations
+        )
+        for item in proc_items:
             rec = _compile_blender_record(
                 scene_id=item["scene_id"],
                 instruction=item["instruction"],
@@ -269,20 +464,38 @@ def build_grpo_blender_dataset(
                 image_size=image_size,
                 samples=samples,
                 auto_light=False,
+                image_only=image_only,
             )
             if rec is not None:
                 records.append(rec)
-        print(f"[Blender Dataset] Rendered {len(records)} procedural multi-object PBR environments.")
+        mode_tag = "image-only" if image_only else "image+text"
+        print(f"[Blender Dataset] Rendered {len(records)} procedural multi-object PBR environments ({mode_tag}).")
 
     if num_hf_samples > 0:
-        print(f"[Blender Dataset] Streaming up to {num_hf_samples} `bpy` tasks from {hf_dataset_id} ...")
+        print(f"[Blender Dataset] Loading up to {num_hf_samples} `bpy` tasks from {hf_dataset_id} ...")
         try:
             from datasets import load_dataset
 
-            ds = load_dataset(hf_dataset_id, split="train", streaming=True)
+            max_scan = max(num_hf_samples * 5, 60)
+            try:
+                ds_iter = iter(load_dataset(hf_dataset_id, split="train", streaming=True))
+                first_row = next(ds_iter)
+
+                def _chained():
+                    yield first_row
+                    yield from ds_iter
+
+                ds: Any = _chained()
+            except Exception as stream_exc:  # noqa: BLE001
+                print(
+                    f"[Blender Dataset] Streaming failed ({stream_exc}); "
+                    f"falling back to non-streaming slice train[:{max_scan}] ..."
+                )
+                ds = load_dataset(hf_dataset_id, split=f"train[:{max_scan}]")
+
             added = 0
             for idx, row in enumerate(ds):
-                if added >= num_hf_samples or idx >= max(num_hf_samples * 5, 60):
+                if added >= num_hf_samples or idx >= max_scan:
                     break
                 script = row.get("script") or row.get("code") or row.get("bpy_code") or ""
                 instruction = (
@@ -306,6 +519,7 @@ def build_grpo_blender_dataset(
                     image_size=image_size,
                     samples=samples,
                     auto_light=True,
+                    image_only=image_only,
                 )
                 if rec is not None:
                     records.append(rec)
@@ -316,7 +530,7 @@ def build_grpo_blender_dataset(
             )
         except Exception as exc:  # noqa: BLE001
             print(
-                f"[Blender Dataset] Warning: Hugging Face streaming skipped ({exc}). "
+                f"[Blender Dataset] Warning: Hugging Face dataset skipped ({exc}). "
                 f"Using {len(records)} procedural environments."
             )
 

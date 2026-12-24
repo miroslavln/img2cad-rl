@@ -308,6 +308,8 @@ def trl_grpo_blender_reward_fn(
     phys_scores: list[float] = []
     vis_scores: list[float] = []
     cam_scores: list[float] = []
+    exp_scores: list[float] = []
+    light_flags: list[float] = []
 
     with tempfile_render_dir() as tmp_dir:
         for idx, comp in enumerate(completions):
@@ -369,6 +371,8 @@ def trl_grpo_blender_reward_fn(
             phys_scores.append(rb.r_physics)
             vis_scores.append(rb.r_visual)
             cam_scores.append(rb.r_camera_light)
+            exp_scores.append(rb.r_exposure)
+            light_flags.append(1.0 if (scene_res.light_count > 0 or scene_res.has_world_lighting) else 0.0)
 
     if callable(log_metric) and rewards:
         n = float(len(rewards))
@@ -376,6 +380,8 @@ def trl_grpo_blender_reward_fn(
         log_metric("blender/r_physics", sum(phys_scores) / n)
         log_metric("blender/r_visual", sum(vis_scores) / n)
         log_metric("blender/r_camera_light", sum(cam_scores) / n)
+        log_metric("blender/r_exposure", sum(exp_scores) / n)
+        log_metric("blender/has_lighting_rate", sum(light_flags) / n)
 
     return rewards
 
@@ -384,7 +390,7 @@ def trl_blender_format_reward_fn(
     completions: Sequence[str | list[dict[str, Any]]],
     **kwargs: Any,
 ) -> list[float]:
-    """Dense syntax/format shaping reward in [0, 1] for Blender `bpy` scripts."""
+    """Dense syntax/format shaping reward in [0, 1] for Blender `bpy` scripts (includes lighting gate)."""
     rewards: list[float] = []
     for comp in completions:
         if isinstance(comp, list):
@@ -402,11 +408,18 @@ def trl_blender_format_reward_fn(
         has_import = "import bpy" in code
         has_mesh_op = ("primitive_" in code) or ("bpy.data.meshes" in code) or ("bpy.ops.import_" in code)
         has_mat = ("materials.new" in code) or ("Principled BSDF" in code) or ("diffuse_color" in code)
+        has_light = (
+            ("lights.new" in code)
+            or ("light_add" in code)
+            or ("worlds.new" in code)
+            or ("world.use_nodes" in code)
+        )
         score = (
-            (0.25 if has_fence else 0.0)
-            + (0.25 if has_import else 0.0)
-            + (0.25 if has_mesh_op else 0.0)
-            + (0.25 if has_mat else 0.0)
+            (0.20 if has_fence else 0.0)
+            + (0.20 if has_import else 0.0)
+            + (0.20 if has_mesh_op else 0.0)
+            + (0.20 if has_mat else 0.0)
+            + (0.20 if has_light else 0.0)
         )
         rewards.append(score)
     return rewards
