@@ -55,5 +55,5 @@ echo "[Vast.ai] Training finished! Adapter saved at ${OUT_DIR}/final_lora_adapte
 if [ "${AUTO_DESTROY:-0}" = "1" ] && [ -n "${VAST_API_KEY:-}" ] && [ -n "${CONTAINER_ID:-}" ]; then
     echo "[Vast.ai] AUTO_DESTROY=1 -> destroying Vast instance ${CONTAINER_ID} to stop billing..."
     vastai set api-key "${VAST_API_KEY}"
-    vastai destroy instance "${CONTAINER_ID}"
+    yes | vastai destroy instance "${CONTAINER_ID}" || true
 fi
