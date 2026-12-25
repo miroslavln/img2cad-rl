@@ -556,6 +556,7 @@ def trl_grpo_blender_reward_fn(
     scene_prompts: Optional[Sequence[str]] = kwargs.get("scene_prompt") or prompts_text
     required_keywords_list: Optional[Sequence[Sequence[str]]] = kwargs.get("required_keywords")
     auto_light_arg = kwargs.get("auto_light", False)
+    prev_rewards_arg: Optional[Sequence[float]] = kwargs.get("prev_reward")
     log_metric = kwargs.get("log_metric")
 
     rewards: list[float] = []
@@ -629,8 +630,14 @@ def trl_grpo_blender_reward_fn(
             target_depth_image=tgt_depth_img,
         )
         rb = evaluate_blender_scene_result(scene_res, spec=spec, use_clip=use_clip)
+        final_r = rb.total
+        if prev_rewards_arg is not None and idx < len(prev_rewards_arg) and prev_rewards_arg[idx] is not None:
+            prev_r = float(prev_rewards_arg[idx])
+            if prev_r >= 0.0:
+                delta = rb.total - prev_r
+                final_r = float(np.clip(rb.total + 0.30 * max(0.0, delta) - 0.15 * max(0.0, -delta), 0.0, 1.0))
         return (
-            rb.total,
+            final_r,
             1.0 if scene_res.ok else 0.0,
             rb.r_physics,
             rb.r_visual,
@@ -699,6 +706,8 @@ def trl_blender_format_reward_fn(
             or ("sl.add_" in code)
             or ("sl.place_polyhaven_model" in code)
             or ("sl.place_asset" in code)
+            or ("sl.place_glb" in code)
+            or ("sl.generate_asset" in code)
             or ("sl.place_hunyuan_asset" in code)
         )
         has_mat = (

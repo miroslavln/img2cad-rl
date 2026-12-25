@@ -488,6 +488,19 @@ def add_floor(
     return add_box(name=name, xy=(0.0, 0.0), size=(size[0], size[1], 0.10), z_base=-0.10, mat=mat)
 
 
+def add_rug(
+    name: str = "AreaRug",
+    xy: tuple[float, float] = (0.0, 0.25),
+    size: tuple[float, float] = (2.8, 2.0),
+    thickness: float = 0.014,
+    rot_z_deg: float = 0.0,
+    mat: Any = None,
+):
+    """Add a subtle beveled woven area rug resting flush on `Z = 0.0`."""
+    rm = mat or pbr_mat(f"{name}_Mat", color=(0.76, 0.72, 0.65), roughness=0.88, polyhaven_tex="fabric_pattern_07", uv_scale=2.5, tint_strength=0.45)
+    return add_box(name=name, xy=xy, size=(size[0], size[1], thickness), z_base=0.0, rot_z_deg=rot_z_deg, mat=rm, bevel=0.005)
+
+
 def add_wall(
     name: str = "BackWall",
     xy: tuple[float, float] = (0.0, 2.2),
@@ -976,6 +989,125 @@ def place_hunyuan_asset(
         if callable(fallback_fn):
             return fallback_fn()
         raise
+
+
+def place_glb(
+    glb_path: str | Path,
+    name: Optional[str] = None,
+    xy: tuple[float, float] = (0.0, 0.0),
+    z_base: float = 0.0,
+    target_height: Optional[float] = None,
+    rot_z_deg: float = 0.0,
+    tint_color: Optional[tuple[float, float, float]] = None,
+    tint_strength: float = 0.65,
+):
+    """Import any local `.glb`/`.gltf` mesh (e.g. Hunyuan3D-2 output), center at `xy`, scale, and ground at `z_base`."""
+    import bpy
+    from mathutils import Vector
+
+    p = Path(glb_path)
+    if not p.exists():
+        raise FileNotFoundError(f"GLB/GLTF file not found: {p}")
+
+    before = set(bpy.context.scene.objects)
+    bpy.ops.import_scene.gltf(filepath=str(p))
+    new_objs = [o for o in bpy.context.scene.objects if o not in before]
+    new_meshes = [o for o in new_objs if o.type == "MESH"]
+    non_mesh_names = [o.name for o in new_objs if o.type != "MESH"]
+    if not new_meshes:
+        raise RuntimeError(f"Imported GLB '{p.name}' contained no meshes.")
+
+    bpy.ops.object.select_all(action="DESELECT")
+    for m in new_meshes:
+        m.select_set(True)
+    bpy.context.view_layer.objects.active = new_meshes[0]
+    if len(new_meshes) > 1:
+        bpy.ops.object.join()
+    obj = bpy.context.view_layer.objects.active
+    for oname in non_mesh_names:
+        rem = bpy.data.objects.get(oname)
+        if rem is not None and rem != obj:
+            bpy.data.objects.remove(rem, do_unlink=True)
+
+    obj.name = name or f"GLB_{p.stem}"
+    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    bpy.context.view_layer.update()
+
+    corners = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
+    cur_h = max(max(c.z for c in corners) - min(c.z for c in corners), 1e-4)
+    scale_f = (target_height / cur_h) if target_height is not None else 1.0
+    obj.scale = (scale_f, scale_f, scale_f)
+    obj.rotation_euler = (0.0, 0.0, math.radians(rot_z_deg))
+    bpy.context.view_layer.update()
+
+    corners = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
+    cx = 0.5 * (min(c.x for c in corners) + max(c.x for c in corners))
+    cy = 0.5 * (min(c.y for c in corners) + max(c.y for c in corners))
+    mz = min(c.z for c in corners)
+    obj.location = (
+        obj.location.x + (xy[0] - cx),
+        obj.location.y + (xy[1] - cy),
+        obj.location.z + (z_base - mz),
+    )
+    bpy.context.view_layer.update()
+
+    if tint_color is not None:
+        _tint_imported_materials(obj, tint_color=tint_color, strength=tint_strength)
+    return obj
+
+
+def generate_asset(
+    prompt: str,
+    name: Optional[str] = None,
+    xy: tuple[float, float] = (0.0, 0.0),
+    z_base: float = 0.0,
+    target_height: Optional[float] = 0.8,
+    rot_z_deg: float = 0.0,
+    image_path: Optional[str | Path] = None,
+    tint_color: Optional[tuple[float, float, float]] = None,
+    tint_strength: float = 0.65,
+    fallback_asset: Optional[str] = None,
+    fallback_fn: Optional[Callable[[], Any]] = None,
+):
+    """Mode B: Generate a bespoke 3D asset via Hunyuan3D-2 (cached by hash), falling back cleanly to Poly Haven."""
+    glb_path: Optional[Path] = None
+    try:
+        import importlib.util as _ilu
+
+        hy_path = Path(__file__).resolve().parent / "hunyuan3d.py"
+        if hy_path.exists():
+            spec = _ilu.spec_from_file_location("hunyuan3d", str(hy_path))
+            if spec and spec.loader:
+                hy_mod = _ilu.module_from_spec(spec)
+                spec.loader.exec_module(hy_mod)
+                glb_path = hy_mod.generate_or_fetch_glb(prompt=prompt, image_path=image_path)
+    except Exception:
+        glb_path = None
+
+    if glb_path is not None and glb_path.exists():
+        return place_glb(
+            glb_path=glb_path,
+            name=name or f"HY3D_{glb_path.stem[:8]}",
+            xy=xy,
+            z_base=z_base,
+            target_height=target_height,
+            rot_z_deg=rot_z_deg,
+            tint_color=tint_color,
+            tint_strength=tint_strength,
+        )
+
+    # Graceful fallback to Poly Haven catalog (fast & zero-crash during GRPO rollouts)
+    return place_asset(
+        query_or_id=fallback_asset or prompt,
+        name=name,
+        xy=xy,
+        z_base=z_base,
+        target_height=target_height,
+        rot_z_deg=rot_z_deg,
+        tint_color=tint_color,
+        tint_strength=tint_strength,
+        fallback_fn=fallback_fn,
+    )
 
 
 def place_asset(

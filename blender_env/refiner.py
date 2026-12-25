@@ -41,6 +41,18 @@ class RefinementTurn:
         return asdict(self)
 
 
+def make_side_by_side_image(target_img: Image.Image, prev_render_img: Image.Image, tile_size: int = 256) -> Image.Image:
+    """Compose a single `(TARGET | PREVIOUS RENDER)` image so 1-image vLLM/Unsloth GRPO handles multi-turn RL natively."""
+    header_h = 24
+    canvas = Image.new("RGB", (tile_size * 2, tile_size + header_h), (15, 23, 42))
+    draw = ImageDraw.Draw(canvas)
+    draw.text((8, 5), "LEFT: TARGET SCENE", fill=(248, 250, 252))
+    draw.text((tile_size + 8, 5), "RIGHT: YOUR PREVIOUS RENDER", fill=(250, 204, 21))
+    canvas.paste(target_img.convert("RGB").resize((tile_size, tile_size), Image.Resampling.LANCZOS), (0, header_h))
+    canvas.paste(prev_render_img.convert("RGB").resize((tile_size, tile_size), Image.Resampling.LANCZOS), (tile_size, header_h))
+    return canvas
+
+
 def build_critique_prompt(
     instruction: str,
     prev_code: str,
@@ -85,8 +97,8 @@ def build_critique_prompt(
         f"(phys={rb.r_physics:.2f}, comp={rb.r_completeness:.2f}, cam={rb.r_camera_light:.2f}, vis={rb.r_visual:.2f}).\n"
         f"Diagnostics:\n{diag_block}\n\n"
         f"Previous script:\n```python\n{prev_code.strip()}\n```\n\n"
-        "Image 1 is the TARGET scene. Image 2 is YOUR CURRENT RENDER.\n"
-        "Output ONLY the improved complete executable ```python ... ``` script using `import scene_lib as sl`."
+        "The LEFT half of the image is the TARGET scene. The RIGHT half is YOUR PREVIOUS RENDER.\n"
+        "Compare LEFT vs RIGHT and output ONLY the improved complete executable ```python ... ``` script using `import scene_lib as sl`."
     )
 
 
@@ -165,16 +177,12 @@ def run_multiturn_refinement(
             images = [target_img]
         else:
             critique_text = build_critique_prompt(spec.prompt, prev_code, prev_res, prev_rb)
-            content: list[dict[str, Any]] = [{"type": "image"}]
-            images = [target_img]
-            if prev_render_img is not None:
-                content.append({"type": "image"})
-                images.append(prev_render_img)
-            content.append({"type": "text", "text": critique_text})
+            comp_img = make_side_by_side_image(target_img, prev_render_img) if prev_render_img is not None else target_img
             messages = [
                 {"role": "system", "content": [{"type": "text", "text": BLENDER_SYSTEM_PROMPT}]},
-                {"role": "user", "content": content},
+                {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": critique_text}]},
             ]
+            images = [comp_img]
 
         t0 = time.perf_counter()
         raw_out = generate_fn(messages, images)

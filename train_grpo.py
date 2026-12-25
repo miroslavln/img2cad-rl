@@ -688,7 +688,13 @@ def main() -> None:
         "--num-procedural-variations",
         type=int,
         default=0,
-        help="Extra parameterized procedural PBR Blender scenes to generate alongside the 6 seed scenes (e.g. 48 for Phase 2)",
+        help="Extra parameterized procedural PBR Blender scenes to generate alongside the 6 seed scenes (e.g. 60-114 for Phase 5)",
+    )
+    parser.add_argument(
+        "--multiturn-ratio",
+        type=float,
+        default=0.0,
+        help="Fraction of extra multi-turn visual-critique RL examples (side-by-side Target | Previous Render) to mix into SFT & GRPO (e.g. 0.35)",
     )
     parser.add_argument(
         "--include-text-prompt",
@@ -712,6 +718,7 @@ def main() -> None:
             hf_dataset_id=args.blender_dataset,
             include_procedural=True,
             num_procedural_variations=args.num_procedural_variations,
+            multiturn_ratio=args.multiturn_ratio,
             image_only=not args.include_text_prompt,
         )
         active_reward_funcs = [trl_grpo_blender_reward_fn, trl_blender_format_reward_fn]

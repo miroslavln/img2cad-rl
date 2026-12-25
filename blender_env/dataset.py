@@ -32,9 +32,10 @@ Available `scene_lib` (`sl`) API:
 - Enclosed Rooms, Sculpted CC0 Poly Haven 3D Assets & Grounded Geometry:
   - `sl.add_room(width=6.2, depth=5.6, height=3.1, floor_mat=..., wall_mat=..., window_side="right", window_light_energy=280.0, ceiling_spots=0)`
   - `obj = sl.place_asset(asset_id, name=..., xy=(x, y), z_base=0.0, target_height=..., rot_z_deg=0.0, tint_color=None, tint_strength=0.75)`
-    (Models: "WoodenTable_01", "CoffeeTable_01", "GreenChair_01", "ArmChair_01", "sofa_02", "brass_vase_03", "ceramic_vase_01", "calathea_orbifolia_01")
+    (Models: "WoodenTable_01", "CoffeeTable_01", "GreenChair_01", "ArmChair_01", "sofa_02", "sofa_03", "brass_vase_03", "ceramic_vase_01", "calathea_orbifolia_01")
+  - `obj = sl.generate_asset(prompt, name=..., xy=(x, y), z_base=0.0, target_height=..., fallback_asset=...)` (Mode B: Hunyuan3D-2 bespoke hero mesh with Poly Haven fallback)
   - `b = sl.bounds(obj)` -> exact world AABB (`b["min_x"]`, `b["max_x"]`, `b["max_z"]`) for collision-free chair & tabletop placement!
-  - `sl.add_floor(name, size=(w, d), mat=...)` · `sl.add_box(...)` · `sl.add_cyl(..., bevel=0.01)` · `sl.add_sphere(...)`
+  - `sl.add_rug(name, xy=(x, y), size=(w, d))` · `sl.add_floor(...)` · `sl.add_box(...)` · `sl.add_cyl(..., bevel=0.01)` · `sl.add_sphere(...)`
   - `sl.add_floor_lamp(name, xy=(x, y), height=1.8, metal_mat=..., shade_mat=..., bulb_energy=50.0)`
   - `sl.add_arch(name, xy=(x, y), span=2.0, pillar_h=2.5, pillar_r=0.25, lintel_h=0.45, mat=...)`
 
@@ -293,154 +294,152 @@ def _mat_expr(name: str, rgb: tuple[float, float, float], met: float, rough: flo
 
 
 def generate_procedural_blender_scenes(num_variations: int = 24, seed: int = 42) -> list[dict[str, Any]]:
-    """Generate parameterized, physically grounded `scene_lib` + Poly Haven PBR scenes."""
+    """Generate 100%-photorealistic enclosed-room + sculpted Poly Haven 3D asset PBR scenes."""
     if num_variations <= 0:
         return []
     rng = random.Random(seed)
     generated: list[dict[str, Any]] = []
     metals = [m for m in _MATERIAL_PALETTES if m[2] >= 0.4]
-    woods = [m for m in _MATERIAL_PALETTES if "wood" in m[0]]
     fabrics = [m for m in _MATERIAL_PALETTES if any(t in m[0] for t in ("fabric", "velvet", "linen", "clay"))]
     stones = [m for m in _MATERIAL_PALETTES if any(t in m[0] for t in ("limestone", "granite", "marble"))]
+    wall_tints = [
+        ("warm cream plaster", (0.91, 0.88, 0.82), "plastered_wall"),
+        ("soft alabaster plaster", (0.93, 0.92, 0.89), "plastered_wall"),
+        ("sandstone plaster", (0.86, 0.81, 0.74), "plastered_wall"),
+    ]
+    indoor_floors = [
+        ("dark slate tile", (0.24, 0.26, 0.29), 0.45, "patterned_slate_tiles", 0.55),
+        ("oak hardwood", (0.56, 0.38, 0.22), 0.40, "wood_floor", 0.25),
+        ("polished concrete", (0.24, 0.25, 0.27), 0.38, "concrete_floor_02", 0.45),
+    ]
 
     for idx in range(num_variations):
         template = idx % 4
-        fl_name, fl_rgb, fl_rough, fl_tex = rng.choice(_FLOOR_PALETTES)
-        sky_name, hdri_id, sun_e = rng.choice(_HDRI_PALETTES)
-        cam_x = round(rng.uniform(3.6, 4.5), 2)
-        cam_y = round(rng.uniform(-4.6, -3.7), 2)
-        cam_z = round(rng.uniform(2.2, 2.9), 2)
+        fl_name, fl_rgb, fl_rough, fl_tex, fl_tint = rng.choice(indoor_floors)
+        wl_name, wl_rgb, wl_tex = rng.choice(wall_tints)
+        win_e = round(rng.uniform(220.0, 320.0), 1)
+        cam_x = round(rng.uniform(1.8, 2.6), 2)
+        cam_y = round(rng.uniform(-3.6, -2.9), 2)
+        cam_z = round(rng.uniform(1.30, 1.70), 2)
 
         if template == 0:
-            tw = round(rng.uniform(1.35, 1.80), 2)
-            td = round(rng.uniform(0.85, 1.05), 2)
-            th = round(rng.uniform(0.74, 0.82), 2)
-            vr = round(rng.uniform(0.15, 0.22), 2)
-            w_name, w_rgb, w_met, w_rough, w_tex = rng.choice(woods)
-            c_name, c_rgb, c_met, c_rough, c_tex = rng.choice(fabrics)
-            v_name, v_rgb, v_met, v_rough, v_tex = rng.choice(metals)
-            cx = round(tw / 2.0 + 0.40, 2)
-            use_ph_vase = (idx % 8 == 0)
-            vase_line = (
-                'sl.place_polyhaven_model("brass_vase_01", name="CenterVase", xy=(0.0, 0.0), z_base=z_top, target_height=0.34, fallback_fn=lambda: sl.add_sphere("CenterVase", xy=(0.0, 0.0), radius=0.17, z_base=z_top, mat=m_vase))'
-                if use_ph_vase
-                else f'sl.add_sphere("CenterVase", xy=(0.0, 0.0), radius={vr}, z_base=z_top, mat=m_vase)'
-            )
+            # Enclosed photorealistic dining room with sculpted Poly Haven table, tinted chairs, and vase
+            c_name, c_rgb, _, _, _ = rng.choice(fabrics)
+            vase_id = rng.choice(("brass_vase_03", "brass_vase_01", "ceramic_vase_01"))
+            chair_id = rng.choice(("GreenChair_01", "WoodenChair_01", "ArmChair_01"))
+            add_rug_line = 'sl.add_rug("DiningRug", xy=(0.0, 0.25), size=(3.1, 2.2))' if (idx % 3 == 0) else ""
             script = f"""import scene_lib as sl
 
-sl.set_hdri("{hdri_id}", strength=1.0, sun_energy={sun_e})
-sl.set_camera(location=({cam_x}, {cam_y}, {cam_z}), target=(0.0, 0.1, 0.8), lens=42)
+sl.set_hdri("brown_photostudio_02", strength=0.35, sun_energy=0.0)
+sl.set_camera(location=({cam_x}, {cam_y}, {cam_z}), target=(0.0, 0.25, 0.74), lens=38, dof_fstop=5.6)
 
-m_floor = {_mat_expr("FloorMat", fl_rgb, 0.0, fl_rough, fl_tex)}
-m_wall = sl.pbr_mat("WallMat", color=(0.82, 0.79, 0.74), roughness=0.76, polyhaven_tex="plastered_wall", uv_scale=1.2)
-m_table = {_mat_expr("TableMat", w_rgb, w_met, w_rough, w_tex)}
-m_chair = {_mat_expr("ChairMat", c_rgb, c_met, c_rough, c_tex)}
-m_vase = {_mat_expr("VaseMat", v_rgb, v_met, v_rough, v_tex)}
+m_floor = sl.pbr_mat("FloorMat", color={fl_rgb}, roughness={fl_rough}, polyhaven_tex="{fl_tex}", uv_scale=0.9, tint_strength={fl_tint})
+m_wall = sl.pbr_mat("WallMat", color={wl_rgb}, roughness=0.80, polyhaven_tex="{wl_tex}", uv_scale=0.8, tint_strength=0.35)
 
-sl.add_floor("RoomFloor", size=(8.0, 8.0), mat=m_floor)
-sl.add_wall("BackWall", xy=(0.0, 2.2), width=8.0, height=3.0, mat=m_wall)
-z_top = sl.add_table("DiningTable", xy=(0.0, 0.0), size=({tw}, {td}, {th}), top_mat=m_table, leg_mat=m_table)
-sl.add_chair("ChairLeft", xy=({-cx}, 0.0), rot_z_deg=-90, seat_mat=m_chair, leg_mat=m_table)
-sl.add_chair("ChairRight", xy=({cx}, 0.0), rot_z_deg=90, seat_mat=m_chair, leg_mat=m_table)
-{vase_line}
+sl.add_room(width=6.4, depth=5.6, height=3.1, floor_mat=m_floor, wall_mat=m_wall, window_side="right", window_light_energy={win_e})
+{add_rug_line}
+tbl = sl.place_asset("WoodenTable_01", name="DiningTable", xy=(0.0, 0.25), z_base=0.0, target_height=0.76)
+tb = sl.bounds(tbl)
+sl.place_asset("{chair_id}", name="ChairLeft", xy=(tb["min_x"] - 0.38, 0.25), z_base=0.0, target_height=0.82, rot_z_deg=90, tint_color={c_rgb}, tint_strength=0.80)
+sl.place_asset("{chair_id}", name="ChairRight", xy=(tb["max_x"] + 0.38, 0.25), z_base=0.0, target_height=0.82, rot_z_deg=-90, tint_color={c_rgb}, tint_strength=0.80)
+sl.place_asset("{vase_id}", name="CenterVase", xy=(0.0, 0.25), z_base=tb["max_z"], target_height=0.32)
 """
             instruction = (
-                f"Create a {sky_name} dining nook with a {fl_name} floor, plaster back wall, "
-                f"{w_name} table, two {c_name} chairs, and a {v_name} centerpiece vase on the table."
+                f"Create an enclosed dining room with {fl_name} floor, {wl_name} walls with window daylight, "
+                f"sculpted wooden dining table, two {c_name} chairs flanking the table, and a centerpiece vase."
             )
-            keywords = ["floor", "table", "chair", "vase"]
+            keywords = ["floor", "wall", "table", "chair", "vase"]
         elif template == 1:
-            h1 = round(rng.uniform(0.45, 0.80), 2)
-            h2 = round(rng.uniform(0.92, 1.25), 2)
-            h3 = round(rng.uniform(0.40, 0.72), 2)
-            r1 = round(rng.uniform(0.22, 0.29), 2)
-            r2 = round(rng.uniform(0.28, 0.35), 2)
-            r3 = round(rng.uniform(0.22, 0.29), 2)
-            p_name, p_rgb, p_met, p_rough, p_tex = rng.choice(stones)
-            s1_name, s1_rgb, s1_met, s1_rough, s1_tex = rng.choice(metals + fabrics)
-            s2_name, s2_rgb, s2_met, s2_rough, s2_tex = rng.choice(metals)
-            s3_name, s3_rgb, s3_met, s3_rough, s3_tex = rng.choice(fabrics + metals)
+            # Enclosed photorealistic museum gallery with ceiling spotlights & beveled pedestals
+            h1 = round(rng.uniform(0.60, 0.90), 2)
+            h2 = round(rng.uniform(1.05, 1.30), 2)
+            h3 = round(rng.uniform(0.45, 0.72), 2)
+            r1 = round(rng.uniform(0.24, 0.30), 2)
+            r2 = round(rng.uniform(0.30, 0.35), 2)
+            r3 = round(rng.uniform(0.23, 0.28), 2)
+            s1_name, s1_rgb, s1_met, s1_rough, _ = rng.choice(metals + fabrics)
+            s2_name, s2_rgb, s2_met, s2_rough, _ = rng.choice(metals)
+            s3_name, s3_rgb, s3_met, s3_rough, _ = rng.choice(fabrics + metals)
             script = f"""import scene_lib as sl
 
-sl.set_hdri("{hdri_id}", strength=1.0, sun_energy={sun_e})
-sl.set_camera(location=({cam_x}, {cam_y}, {cam_z}), target=(0.0, 0.0, 0.9), lens=44)
+sl.set_hdri("studio_small_09", strength=0.30, sun_energy=0.0)
+sl.set_camera(location=({cam_x}, {cam_y - 0.3:.2f}, {cam_z}), target=(0.0, 0.15, 0.95), lens=40, dof_fstop=5.6)
 
-m_floor = {_mat_expr("FloorMat", fl_rgb, 0.0, fl_rough, fl_tex)}
-m_wall = sl.pbr_mat("GalleryWallMat", color=(0.86, 0.86, 0.84), roughness=0.75)
-m_ped = {_mat_expr("PedestalMat", p_rgb, p_met, p_rough, p_tex)}
-m_s1 = {_mat_expr("LeftMat", s1_rgb, s1_met, s1_rough, s1_tex)}
-m_s2 = {_mat_expr("CenterMat", s2_rgb, s2_met, s2_rough, s2_tex)}
-m_s3 = {_mat_expr("RightMat", s3_rgb, s3_met, s3_rough, s3_tex)}
+m_floor = sl.pbr_mat("GalleryFloorMat", color={fl_rgb}, roughness={fl_rough}, polyhaven_tex="{fl_tex}", uv_scale=0.85, tint_strength={fl_tint})
+m_wall = sl.pbr_mat("GalleryWallMat", color={wl_rgb}, roughness=0.78)
+m_ped = sl.pbr_mat("WhitePedestalMat", color=(0.93, 0.93, 0.91), roughness=0.30)
+m_s1 = sl.pbr_mat("LeftMat", color={s1_rgb}, metallic={s1_met}, roughness={s1_rough})
+m_s2 = sl.pbr_mat("CenterMat", color={s2_rgb}, metallic={s2_met}, roughness={s2_rough})
+m_s3 = sl.pbr_mat("RightMat", color={s3_rgb}, metallic={s3_met}, roughness={s3_rough})
 
-sl.add_floor("GalleryFloor", size=(8.5, 8.5), mat=m_floor)
-sl.add_wall("GalleryWall", xy=(0.0, 2.3), width=8.5, height=3.2, mat=m_wall)
-sl.add_cyl("PedestalLeft", xy=(-1.22, 0.15), radius=0.40, height={h1}, z_base=0.0, mat=m_ped)
-sl.add_cyl("PedestalCenter", xy=(0.0, 0.0), radius=0.46, height={h2}, z_base=0.0, mat=m_ped)
-sl.add_cyl("PedestalRight", xy=(1.22, 0.15), radius=0.40, height={h3}, z_base=0.0, mat=m_ped)
-sl.add_sphere("SculptLeft", xy=(-1.22, 0.15), radius={r1}, z_base={h1}, mat=m_s1)
-sl.add_sphere("SculptCenter", xy=(0.0, 0.0), radius={r2}, z_base={h2}, mat=m_s2)
-sl.add_sphere("SculptRight", xy=(1.22, 0.15), radius={r3}, z_base={h3}, mat=m_s3)
+sl.add_room(width=6.6, depth=6.0, height=3.4, floor_mat=m_floor, wall_mat=m_wall, window_side="right", window_light_energy=190.0, ceiling_spots=3)
+sl.add_cyl("PedestalLeft", xy=(-1.18, 0.20), radius=0.36, height={h1}, z_base=0.0, mat=m_ped, bevel=0.008)
+sl.add_cyl("PedestalCenter", xy=(0.0, 0.10), radius=0.40, height={h2}, z_base=0.0, mat=m_ped, bevel=0.008)
+sl.add_cyl("PedestalRight", xy=(1.18, 0.20), radius=0.36, height={h3}, z_base=0.0, mat=m_ped, bevel=0.008)
+sl.add_sphere("SculptLeft", xy=(-1.18, 0.20), radius={r1}, z_base={h1}, mat=m_s1)
+sl.add_sphere("SculptCenter", xy=(0.0, 0.10), radius={r2}, z_base={h2}, mat=m_s2)
+sl.add_sphere("SculptRight", xy=(1.18, 0.20), radius={r3}, z_base={h3}, mat=m_s3)
 """
             instruction = (
-                f"Create a {sky_name} museum gallery with a {fl_name} floor and three stepped {p_name} "
-                f"cylindrical pedestals holding {s1_name}, {s2_name}, and {s3_name} spherical sculptures."
+                f"Create an enclosed museum gallery with {fl_name} floor, ceiling spotlights, and three stepped "
+                f"beveled white pedestals holding {s1_name}, {s2_name}, and {s3_name} spherical sculptures."
             )
             keywords = ["floor", "pedestal", "sculpt"]
         elif template == 2:
-            ph = round(rng.uniform(1.9, 2.4), 2)
-            span = round(rng.uniform(2.0, 2.5), 2)
-            plinth_h = round(rng.uniform(0.55, 0.85), 2)
-            orb_r = round(rng.uniform(0.28, 0.36), 2)
-            st_name, st_rgb, st_met, st_rough, st_tex = rng.choice(stones)
-            pl_name, pl_rgb, pl_met, pl_rough, pl_tex = rng.choice(stones)
-            ob_name, ob_rgb, ob_met, ob_rough, ob_tex = rng.choice(metals)
+            # Sunlit classical courtyard monument with stepped bases, capitals, and beveled lintel
+            ph = round(rng.uniform(2.2, 2.7), 2)
+            span = round(rng.uniform(1.9, 2.3), 2)
+            plinth_h = round(rng.uniform(0.80, 1.10), 2)
+            orb_r = round(rng.uniform(0.30, 0.38), 2)
+            ob_name, ob_rgb, ob_met, ob_rough, _ = rng.choice(metals)
+            st_name, st_rgb, _, _, _ = rng.choice(stones)
             script = f"""import scene_lib as sl
 
-sl.set_hdri("kloofendal_48d_partly_cloudy_puresky", strength=1.0, sun_energy={sun_e})
-sl.set_camera(location=({cam_x}, {cam_y}, {cam_z}), target=(0.0, 0.1, 1.05), lens=42)
+sl.set_hdri("kloofendal_48d_partly_cloudy_puresky", strength=1.1, rotation_z_deg={rng.randint(10, 80)}, sun_energy=5.0, sun_rot_deg=(48, 10, 42))
+sl.set_camera(location=({cam_x + 0.5:.2f}, {cam_y - 0.9:.2f}, {cam_z + 0.1:.2f}), target=(0.0, 0.15, 1.25), lens=42, dof_fstop=5.6)
 
-m_floor = {_mat_expr("FloorMat", fl_rgb, 0.0, fl_rough, fl_tex)}
-m_stone = {_mat_expr("StoneMat", st_rgb, st_met, st_rough, st_tex)}
-m_plinth = {_mat_expr("PlinthMat", pl_rgb, pl_met, pl_rough, pl_tex)}
-m_orb = {_mat_expr("OrbMat", ob_rgb, ob_met, ob_rough, ob_tex)}
+m_plaza = sl.pbr_mat("PlazaFloorMat", color=(0.76, 0.73, 0.67), roughness=0.72, polyhaven_tex="monastery_stone_floor", uv_scale=0.65, tint_strength=0.30)
+m_stone = sl.pbr_mat("StoneMat", color={st_rgb}, roughness=0.76, polyhaven_tex="clay_plaster", uv_scale=0.9, tint_strength=0.35)
+m_granite = sl.pbr_mat("GranitePlinthMat", color=(0.16, 0.18, 0.20), roughness=0.34, polyhaven_tex="granite_tile", uv_scale=1.5, tint_strength=0.65)
+m_orb = sl.pbr_mat("OrbMat", color={ob_rgb}, metallic={ob_met}, roughness={ob_rough})
 
-sl.add_floor("CourtyardFloor", size=(9.0, 9.0), mat=m_floor)
-sl.add_arch("CourtyardArch", xy=(0.0, 0.50), span={span}, pillar_h={ph}, pillar_r=0.24, lintel_h=0.36, mat=m_stone)
-sl.add_cyl("CenterPlinth", xy=(0.0, -0.50), radius=0.44, height={plinth_h}, z_base=0.0, mat=m_plinth)
-sl.add_sphere("MonumentOrb", xy=(0.0, -0.50), radius={orb_r}, z_base={plinth_h}, mat=m_orb)
+sl.add_floor("CourtyardFloor", size=(14.0, 14.0), mat=m_plaza)
+sl.add_box("CourtyardWall", xy=(0.0, 3.6), size=(14.0, 0.35, 1.15), z_base=0.0, mat=m_stone, bevel=0.02)
+sl.add_arch("CourtyardArch", xy=(0.0, 0.75), span={span}, pillar_h={ph}, pillar_r=0.25, lintel_h=0.45, mat=m_stone)
+sl.add_cyl("CenterPlinth", xy=(0.0, -0.55), radius=0.42, height={plinth_h}, z_base=0.0, mat=m_granite, bevel=0.012)
+sl.add_sphere("MonumentOrb", xy=(0.0, -0.55), radius={orb_r}, z_base={plinth_h}, mat=m_orb)
 """
             instruction = (
-                f"Build a sunlit courtyard monument on a {fl_name} plaza with two {st_name} pillars "
-                f"supporting an arch lintel, plus a {pl_name} plinth topped by a {ob_name} orb."
+                f"Build a sunlit courtyard monument on a stone plaza with a classical {st_name} arch "
+                f"and a dark granite cylindrical plinth topped by a {ob_name} sphere."
             )
             keywords = ["floor", "pillar", "lintel", "plinth", "orb"]
         else:
-            sf_name, sf_rgb, sf_met, sf_rough, sf_tex = rng.choice(fabrics)
-            tb_name, tb_rgb, tb_met, tb_rough, tb_tex = rng.choice(woods)
-            lp_name, lp_rgb, lp_met, lp_rough, lp_tex = rng.choice(metals)
-            sw = round(rng.uniform(1.9, 2.35), 2)
-            lamp_x = round(sw / 2.0 + 0.45, 2)
+            # Enclosed photorealistic living lounge with sculpted Poly Haven sofa, coffee table, and lit floor lamp
+            sf_name, sf_rgb, _, _, _ = rng.choice(fabrics)
+            lp_name, lp_rgb, lp_met, lp_rough, _ = rng.choice(metals)
+            sofa_id = rng.choice(("sofa_02", "sofa_03"))
+            table_id = rng.choice(("CoffeeTable_01", "industrial_coffee_table"))
+            add_rug_line = 'sl.add_rug("LoungeRug", xy=(0.0, 0.45), size=(3.0, 2.2))' if (idx % 2 == 0) else ""
             script = f"""import scene_lib as sl
 
-sl.set_hdri("{hdri_id}", strength=1.0, sun_energy={sun_e})
-sl.set_camera(location=({cam_x}, {cam_y}, {cam_z}), target=(0.15, 0.45, 0.72), lens=40)
+sl.set_hdri("photo_studio_loft_hall", strength=0.30, sun_energy=0.0)
+sl.set_camera(location=({cam_x - 0.2:.2f}, {cam_y}, {cam_z - 0.1:.2f}), target=(0.05, 0.55, 0.72), lens=38, dof_fstop=4.5)
 
-m_floor = {_mat_expr("FloorMat", fl_rgb, 0.0, fl_rough, fl_tex)}
-m_wall = sl.pbr_mat("WallMat", color=(0.84, 0.81, 0.76), roughness=0.75, polyhaven_tex="plastered_wall", uv_scale=1.2)
-m_sofa = {_mat_expr("SofaMat", sf_rgb, sf_met, sf_rough, sf_tex)}
-m_table = {_mat_expr("TableMat", tb_rgb, tb_met, tb_rough, tb_tex)}
-m_lamp = {_mat_expr("LampMetalMat", lp_rgb, lp_met, lp_rough, lp_tex)}
-m_shade = sl.pbr_mat("ShadeMat", color=(0.95, 0.91, 0.80), roughness=0.62)
+m_floor = sl.pbr_mat("FloorMat", color={fl_rgb}, roughness={fl_rough}, polyhaven_tex="{fl_tex}", uv_scale=0.95, tint_strength={fl_tint})
+m_wall = sl.pbr_mat("WallMat", color={wl_rgb}, roughness=0.80, polyhaven_tex="{wl_tex}", uv_scale=0.8, tint_strength=0.35)
+m_lamp = sl.pbr_mat("LampMetalMat", color={lp_rgb}, metallic={lp_met}, roughness={lp_rough})
+m_shade = sl.pbr_mat("ShadeMat", color=(0.97, 0.92, 0.80), roughness=0.68, emission_strength=0.45)
 
-sl.add_floor("LoungeFloor", size=(8.0, 8.0), mat=m_floor)
-sl.add_wall("LoungeWall", xy=(0.0, 2.1), width=8.0, height=3.0, mat=m_wall)
-sl.add_sofa("LoungeSofa", xy=(0.0, 1.15), width={sw}, depth=0.86, seat_h=0.44, back_h=0.46, mat=m_sofa)
-sl.add_table("CoffeeTable", xy=(0.0, -0.20), size=(1.32, 0.66, 0.42), top_thick=0.05, leg_w=0.05, top_mat=m_table, leg_mat=m_table)
-sl.add_floor_lamp("FloorLamp", xy=({lamp_x}, 1.15), height=1.82, metal_mat=m_lamp, shade_mat=m_shade)
+sl.add_room(width=5.8, depth=5.4, height=3.1, floor_mat=m_floor, wall_mat=m_wall, window_side="right", window_light_energy={win_e})
+{add_rug_line}
+sl.place_asset("{sofa_id}", name="LoungeSofa", xy=(-0.10, 1.25), z_base=0.0, target_height=0.86, tint_color={sf_rgb}, tint_strength=0.82)
+sl.place_asset("{table_id}", name="CoffeeTable", xy=(-0.15, -0.15), z_base=0.0, target_height=0.42)
+sl.add_floor_lamp("FloorLamp", xy=(1.55, 1.25), height=1.78, metal_mat=m_lamp, shade_mat=m_shade, bulb_energy=55.0)
 """
             instruction = (
-                f"Design a {sky_name} living room lounge with a {fl_name} floor, {sf_name} sofa, "
-                f"low {tb_name} coffee table, and a {lp_name} standing floor lamp."
+                f"Design an enclosed living room lounge with {fl_name} floor, {wl_name} walls, "
+                f"sculpted {sf_name} sofa, wooden coffee table, and a {lp_name} standing floor lamp."
             )
             keywords = ["floor", "sofa", "table", "lamp"]
 
@@ -455,16 +454,109 @@ sl.add_floor_lamp("FloorLamp", xy=({lamp_x}, 1.15), height=1.82, metal_mat=m_lam
     return generated
 
 
+def _perturb_script_for_multiturn(script: str, mode: int) -> str:
+    """Create a realistic imperfect Turn-1 script (bad camera, wrong tint, or chair/table overlap) for multi-turn RL."""
+    if mode == 0:
+        # Camera zoomed way out (mimicking Phase 2 zoom-out failure)
+        return re.sub(
+            r"location=\([^)]+\)",
+            "location=(4.8, -5.2, 3.2)",
+            script,
+            count=1,
+        )
+    if mode == 1:
+        # Wrong color tint on furniture
+        return re.sub(
+            r"tint_color=\([^)]+\)",
+            "tint_color=(0.75, 0.15, 0.15)",
+            script,
+            count=1,
+        )
+    if mode == 2:
+        # Chair overlapping table (drops sl.bounds spacing)
+        if 'tb["min_x"] - 0.38' in script:
+            return script.replace('tb["min_x"] - 0.38', "-0.45").replace('tb["max_x"] + 0.38', "0.45")
+        return re.sub(r"z_base=0\.0", "z_base=0.35", script, count=1)
+    # Missing last prop line
+    lines = [ln for ln in script.strip().splitlines() if ln.strip()]
+    return "\n".join(lines[:-1]) + "\n"
+
+
+def _build_multiturn_rl_record(
+    base_rec: dict[str, Any],
+    mode: int,
+    image_size: int = 256,
+    samples: int = 12,
+) -> dict[str, Any] | None:
+    """Render an imperfect Turn-1 perturbation and wrap it into a 2-image `(Target, PrevRender)` multi-turn RL task."""
+    from .refiner import build_critique_prompt, make_side_by_side_image
+    from .reward import BlenderSceneSpec, evaluate_blender_scene_result
+
+    perturbed_code = _perturb_script_for_multiturn(base_rec["gt_code"], mode=mode)
+    if perturbed_code.strip() == base_rec["gt_code"].strip():
+        return None
+
+    with tempfile.TemporaryDirectory(prefix="bld_mt_") as tmp:
+        prev_png = Path(tmp) / "prev_turn1.png"
+        prev_res = execute_headless_blender(
+            perturbed_code,
+            render_out_path=prev_png,
+            samples=samples,
+            resolution=image_size,
+            auto_light=bool(base_rec.get("auto_light", False)),
+            timeout_s=60.0,
+        )
+        if not prev_res.ok or not prev_png.exists():
+            return None
+        prev_img = Image.open(prev_png).convert("RGB")
+
+    tgt_img = base_rec["image"].convert("RGB")
+    spec = BlenderSceneSpec(
+        prompt=base_rec["scene_prompt"],
+        min_objects=int(base_rec["min_objects"]),
+        min_materials=int(base_rec["min_materials"]),
+        required_keywords=tuple(base_rec["required_keywords"]),
+        target_image=tgt_img,
+    )
+    prev_rb = evaluate_blender_scene_result(prev_res, spec=spec, render_image=prev_img, use_image_embed=False, use_dinov2=False)
+    critique_text = build_critique_prompt(base_rec["scene_prompt"], perturbed_code, prev_res, prev_rb)
+    comp_img = make_side_by_side_image(tgt_img, prev_img, tile_size=image_size)
+
+    return {
+        "part_id": f"{base_rec['part_id']}_mt{mode}",
+        "image": comp_img,
+        "prompt": [
+            {"role": "system", "content": [{"type": "text", "text": BLENDER_SYSTEM_PROMPT}]},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image"},
+                    {"type": "text", "text": critique_text},
+                ],
+            },
+        ],
+        "scene_prompt": base_rec["scene_prompt"],
+        "target_png_bytes": base_rec["target_png_bytes"],
+        "min_objects": base_rec["min_objects"],
+        "min_materials": base_rec["min_materials"],
+        "required_keywords": base_rec["required_keywords"],
+        "auto_light": base_rec["auto_light"],
+        "prev_reward": float(prev_rb.total),
+        "gt_code": base_rec["gt_code"],
+    }
+
+
 def build_grpo_blender_dataset(
     num_hf_samples: int = 16,
     hf_dataset_id: str = "FreedomIntelligence/BlendNet",
     include_procedural: bool = True,
     num_procedural_variations: int = 0,
+    multiturn_ratio: float = 0.0,
     image_size: int = 256,
     samples: int = 12,
     image_only: bool = False,
 ) -> Dataset:
-    """Build an Arrow Dataset of `(image, prompt, target_png_bytes, scene_spec)` rows for Blender GRPO training."""
+    """Build an Arrow Dataset of `(images, prompt, target_png_bytes, prev_reward, scene_spec)` rows for Blender GRPO."""
     records: list[dict[str, Any]] = []
 
     if include_procedural:
@@ -484,6 +576,7 @@ def build_grpo_blender_dataset(
             image_only=image_only,
         )
         if first_rec is not None:
+            first_rec["prev_reward"] = -1.0
             records.append(first_rec)
 
         rest = proc_items[1:]
@@ -505,8 +598,25 @@ def build_grpo_blender_dataset(
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 for rec in pool.map(_build_one, rest):
                     if rec is not None:
+                        rec["prev_reward"] = -1.0
                         records.append(rec)
         print(f"[Blender Dataset] Rendered {len(records)} procedural `scene_lib` + Poly Haven PBR environments.")
+
+        # Optional multi-turn visual critique RL records (2-image: Target + Imperfect Turn-1 Render)
+        if multiturn_ratio > 0.0 and records:
+            n_mt = max(1, int(round(len(records) * multiturn_ratio)))
+            mt_inputs = [(records[i % len(records)], i % 4) for i in range(n_mt)]
+            workers = max(1, min(len(mt_inputs), int(os.environ.get("BLENDER_REWARD_WORKERS", "4"))))
+            mt_added = 0
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                for mt_rec in pool.map(
+                    lambda pair: _build_multiturn_rl_record(pair[0], mode=pair[1], image_size=image_size, samples=samples),
+                    mt_inputs,
+                ):
+                    if mt_rec is not None:
+                        records.append(mt_rec)
+                        mt_added += 1
+            print(f"[Blender Dataset] Built {mt_added} 2-image multi-turn visual-critique RL examples (total: {len(records)}).")
 
     if num_hf_samples > 0:
         print(f"[Blender Dataset] Loading up to {num_hf_samples} `bpy` tasks from {hf_dataset_id} ...")
