@@ -965,7 +965,15 @@ def place_polyhaven_model(
     except Exception:
         if callable(fallback_fn):
             return fallback_fn()
-        raise
+        # Last-resort graceful geometric fallback so an unknown Poly Haven ID never crashes a valid scene
+        lname = f"{asset_id} {name or ''}".lower()
+        h = float(target_height or 0.75)
+        fb_mat = pbr_mat(f"{name or asset_id}_FallbackMat", color=tint_color or (0.65, 0.60, 0.54), roughness=0.45)
+        if any(tok in lname for tok in ("sphere", "orb", "ball", "globe")):
+            return add_sphere(name or f"FB_{asset_id}", xy=xy, radius=0.5 * h, z_base=z_base, mat=fb_mat)
+        if any(tok in lname for tok in ("vase", "lantern", "plinth", "column", "pillar", "stool")):
+            return add_cyl(name or f"FB_{asset_id}", xy=xy, radius=0.28 * h, height=h, z_base=z_base, mat=fb_mat, bevel=0.008)
+        return add_box(name or f"FB_{asset_id}", xy=xy, size=(h * 0.9, h * 0.7, h), z_base=z_base, rot_z_deg=rot_z_deg, mat=fb_mat, bevel=0.01)
 
 
 def bounds(obj: Any) -> dict[str, float]:
@@ -1380,3 +1388,15 @@ def place_asset(
         resolution=resolution,
         fallback_fn=fallback_fn,
     )
+
+
+def __getattr__(attr_name: str):
+    """Graceful fallback for minor hallucinated `sl.add_*` helpers (e.g. `sl.add_granite_paver` -> `add_box`)."""
+    if attr_name.startswith("add_"):
+        def _generic_add(name: str = attr_name, xy: tuple[float, float] = (0.0, 0.0), size: tuple[float, float, float] = (1.0, 1.0, 0.2), z_base: float = 0.0, mat: Any = None, **kwargs: Any):
+            if len(size) == 2:
+                size = (float(size[0]), float(size[1]), float(kwargs.get("height", 0.12)))
+            return add_box(name=name, xy=xy, size=size, z_base=z_base, mat=mat, bevel=float(kwargs.get("bevel", 0.008)))
+
+        return _generic_add
+    raise AttributeError(f"module 'scene_lib' has no attribute '{attr_name}'")

@@ -104,6 +104,7 @@ _BLENDER_HARNESS_TEMPLATE = textwrap.dedent(
     import json
     import math
     from pathlib import Path
+    import random
     import sys
     import traceback
     import bpy
@@ -139,7 +140,7 @@ _BLENDER_HARNESS_TEMPLATE = textwrap.dedent(
 
     try:
         code = USER_SCRIPT.read_text(encoding="utf-8")
-        ns = {"__builtins__": __builtins__, "bpy": bpy, "Vector": Vector, "math": math}
+        ns = {"__builtins__": __builtins__, "bpy": bpy, "Vector": Vector, "math": math, "random": random}
         if scene_lib is not None:
             ns["scene_lib"] = scene_lib
             ns["sl"] = scene_lib
