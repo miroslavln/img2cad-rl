@@ -6,7 +6,9 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import io
+import os
 import random
 import re
 import tempfile
@@ -478,19 +480,41 @@ def build_grpo_blender_dataset(
         proc_items = list(PROCEDURAL_BLENDER_SCENES) + generate_procedural_blender_scenes(
             num_variations=num_procedural_variations
         )
-        for item in proc_items:
-            rec = _compile_blender_record(
-                scene_id=item["scene_id"],
-                instruction=item["instruction"],
-                bpy_code=item["script"],
-                keywords=list(item["keywords"]),
-                image_size=image_size,
-                samples=samples,
-                auto_light=False,
-                image_only=image_only,
-            )
-            if rec is not None:
-                records.append(rec)
+        # Render seed 0 first to populate Poly Haven SSD cache cleanly without parallel download races,
+        # then render remaining procedural scenes concurrently across 4 Blender workers.
+        first_rec = _compile_blender_record(
+            scene_id=proc_items[0]["scene_id"],
+            instruction=proc_items[0]["instruction"],
+            bpy_code=proc_items[0]["script"],
+            keywords=list(proc_items[0]["keywords"]),
+            image_size=image_size,
+            samples=samples,
+            auto_light=False,
+            image_only=image_only,
+        )
+        if first_rec is not None:
+            records.append(first_rec)
+
+        rest = proc_items[1:]
+        if rest:
+            workers = max(1, min(len(rest), int(os.environ.get("BLENDER_REWARD_WORKERS", "4"))))
+
+            def _build_one(item: dict[str, Any]) -> dict[str, Any] | None:
+                return _compile_blender_record(
+                    scene_id=item["scene_id"],
+                    instruction=item["instruction"],
+                    bpy_code=item["script"],
+                    keywords=list(item["keywords"]),
+                    image_size=image_size,
+                    samples=samples,
+                    auto_light=False,
+                    image_only=image_only,
+                )
+
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                for rec in pool.map(_build_one, rest):
+                    if rec is not None:
+                        records.append(rec)
         print(f"[Blender Dataset] Rendered {len(records)} procedural `scene_lib` + Poly Haven PBR environments.")
 
     if num_hf_samples > 0:

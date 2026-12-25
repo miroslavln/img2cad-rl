@@ -10,10 +10,12 @@ and unlit/blown-out renders are all strictly penalized:
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 import os
 from pathlib import Path
 import re
+import threading
 from typing import Any, Optional, Sequence
 
 import numpy as np
@@ -72,7 +74,8 @@ class BlenderRewardBreakdown:
         return {k: (round(v, 4) if isinstance(v, float) else v) for k, v in asdict(self).items()}
 
 
-_CLIP_CACHE: dict[str, tuple[Any, Any]] = {}
+_CLIP_CACHE: dict[str, tuple[Any, Any, str]] = {}
+_CLIP_LOCK = threading.Lock()
 
 
 def compute_exposure_score(img: Image.Image) -> tuple[float, float, float]:
@@ -186,14 +189,15 @@ def _get_clip_model(clip_model_id: str = "openai/clip-vit-base-patch32") -> tupl
     import torch
     from transformers import CLIPModel, CLIPProcessor
 
-    if clip_model_id not in _CLIP_CACHE:
-        proc = CLIPProcessor.from_pretrained(clip_model_id)
-        mdl = CLIPModel.from_pretrained(clip_model_id)
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-        mdl = mdl.to(device)
-        mdl.eval()
-        _CLIP_CACHE[clip_model_id] = (proc, mdl, device)
-    return _CLIP_CACHE[clip_model_id]
+    with _CLIP_LOCK:
+        if clip_model_id not in _CLIP_CACHE:
+            proc = CLIPProcessor.from_pretrained(clip_model_id)
+            mdl = CLIPModel.from_pretrained(clip_model_id)
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+            mdl = mdl.to(device)
+            mdl.eval()
+            _CLIP_CACHE[clip_model_id] = (proc, mdl, device)
+        return _CLIP_CACHE[clip_model_id]
 
 
 def compute_clip_image_similarity(
@@ -211,7 +215,7 @@ def compute_clip_image_similarity(
             return_tensors="pt",
         )
         pixel_values = inputs["pixel_values"].to(device)
-        with torch.inference_mode():
+        with _CLIP_LOCK, torch.inference_mode():
             feats = mdl.get_image_features(pixel_values=pixel_values)
             if not isinstance(feats, torch.Tensor):
                 feats = getattr(feats, "pooler_output", feats[0])
@@ -414,76 +418,96 @@ def trl_grpo_blender_reward_fn(
     depth_scores: list[float] = []
     light_flags: list[float] = []
 
+    def _eval_one(idx_comp: tuple[int, str | list[dict[str, Any]]], tmp_dir: Path) -> tuple[float, float, float, float, float, float, float, float]:
+        idx, comp = idx_comp
+        if isinstance(comp, list):
+            last = comp[-1] if comp else {}
+            content = last.get("content", "") if isinstance(last, dict) else str(last)
+            text = (
+                "\n".join(p.get("text", "") for p in content if isinstance(p, dict))
+                if isinstance(content, list)
+                else str(content)
+            )
+        else:
+            text = str(comp)
+
+        bpy_code = _extract_python_code(text)
+        out_png = tmp_dir / f"rollout_{idx}.png"
+        out_depth_png = tmp_dir / f"rollout_{idx}_depth.png" if target_depth_png_bytes else None
+        use_auto_light = (
+            bool(auto_light_arg[idx])
+            if isinstance(auto_light_arg, (list, tuple)) and idx < len(auto_light_arg)
+            else bool(auto_light_arg)
+        )
+        scene_res = execute_headless_blender(
+            bpy_code,
+            render_out_path=out_png,
+            depth_render_out_path=out_depth_png,
+            samples=samples,
+            resolution=resolution,
+            auto_light=use_auto_light,
+        )
+
+        tgt_img: Optional[Image.Image] = None
+        if target_images and idx < len(target_images) and target_images[idx] is not None:
+            tgt_img = target_images[idx]
+        elif target_png_bytes and idx < len(target_png_bytes) and target_png_bytes[idx]:
+            tgt_img = Image.open(io.BytesIO(target_png_bytes[idx])).convert("RGB")
+
+        tgt_depth_img: Optional[Image.Image] = None
+        if target_depth_png_bytes and idx < len(target_depth_png_bytes) and target_depth_png_bytes[idx]:
+            tgt_depth_img = Image.open(io.BytesIO(target_depth_png_bytes[idx])).convert("L")
+
+        min_obj_i = (
+            int(min_objects[idx])
+            if isinstance(min_objects, (list, tuple)) and idx < len(min_objects)
+            else int(min_objects)
+        )
+        min_mat_i = (
+            int(min_materials[idx])
+            if isinstance(min_materials, (list, tuple)) and idx < len(min_materials)
+            else int(min_materials)
+        )
+
+        spec = BlenderSceneSpec(
+            prompt=scene_prompts[idx] if scene_prompts and idx < len(scene_prompts) else "",
+            min_objects=min_obj_i,
+            min_materials=min_mat_i,
+            required_keywords=tuple(required_keywords_list[idx])
+            if required_keywords_list and idx < len(required_keywords_list)
+            else (),
+            target_image=tgt_img,
+            target_depth_image=tgt_depth_img,
+        )
+        rb = evaluate_blender_scene_result(scene_res, spec=spec, use_clip=use_clip)
+        return (
+            rb.total,
+            1.0 if scene_res.ok else 0.0,
+            rb.r_physics,
+            rb.r_visual,
+            rb.r_camera_light,
+            rb.r_exposure,
+            rb.r_depth,
+            1.0 if (scene_res.light_count > 0 or scene_res.has_world_lighting) else 0.0,
+        )
+
+    max_workers = max(1, min(len(completions), int(os.environ.get("BLENDER_REWARD_WORKERS", "4"))))
     with tempfile_render_dir() as tmp_dir:
-        for idx, comp in enumerate(completions):
-            if isinstance(comp, list):
-                last = comp[-1] if comp else {}
-                content = last.get("content", "") if isinstance(last, dict) else str(last)
-                text = (
-                    "\n".join(p.get("text", "") for p in content if isinstance(p, dict))
-                    if isinstance(content, list)
-                    else str(content)
-                )
-            else:
-                text = str(comp)
+        if max_workers > 1:
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                results = list(pool.map(lambda ic: _eval_one(ic, tmp_dir), enumerate(completions)))
+        else:
+            results = [_eval_one(ic, tmp_dir) for ic in enumerate(completions)]
 
-            bpy_code = _extract_python_code(text)
-            out_png = tmp_dir / f"rollout_{idx}.png"
-            out_depth_png = tmp_dir / f"rollout_{idx}_depth.png" if target_depth_png_bytes else None
-            use_auto_light = (
-                bool(auto_light_arg[idx])
-                if isinstance(auto_light_arg, (list, tuple)) and idx < len(auto_light_arg)
-                else bool(auto_light_arg)
-            )
-            scene_res = execute_headless_blender(
-                bpy_code,
-                render_out_path=out_png,
-                depth_render_out_path=out_depth_png,
-                samples=samples,
-                resolution=resolution,
-                auto_light=use_auto_light,
-            )
-
-            tgt_img: Optional[Image.Image] = None
-            if target_images and idx < len(target_images) and target_images[idx] is not None:
-                tgt_img = target_images[idx]
-            elif target_png_bytes and idx < len(target_png_bytes) and target_png_bytes[idx]:
-                tgt_img = Image.open(io.BytesIO(target_png_bytes[idx])).convert("RGB")
-
-            tgt_depth_img: Optional[Image.Image] = None
-            if target_depth_png_bytes and idx < len(target_depth_png_bytes) and target_depth_png_bytes[idx]:
-                tgt_depth_img = Image.open(io.BytesIO(target_depth_png_bytes[idx])).convert("L")
-
-            min_obj_i = (
-                int(min_objects[idx])
-                if isinstance(min_objects, (list, tuple)) and idx < len(min_objects)
-                else int(min_objects)
-            )
-            min_mat_i = (
-                int(min_materials[idx])
-                if isinstance(min_materials, (list, tuple)) and idx < len(min_materials)
-                else int(min_materials)
-            )
-
-            spec = BlenderSceneSpec(
-                prompt=scene_prompts[idx] if scene_prompts and idx < len(scene_prompts) else "",
-                min_objects=min_obj_i,
-                min_materials=min_mat_i,
-                required_keywords=tuple(required_keywords_list[idx])
-                if required_keywords_list and idx < len(required_keywords_list)
-                else (),
-                target_image=tgt_img,
-                target_depth_image=tgt_depth_img,
-            )
-            rb = evaluate_blender_scene_result(scene_res, spec=spec, use_clip=use_clip)
-            rewards.append(rb.total)
-            compile_flags.append(1.0 if scene_res.ok else 0.0)
-            phys_scores.append(rb.r_physics)
-            vis_scores.append(rb.r_visual)
-            cam_scores.append(rb.r_camera_light)
-            exp_scores.append(rb.r_exposure)
-            depth_scores.append(rb.r_depth)
-            light_flags.append(1.0 if (scene_res.light_count > 0 or scene_res.has_world_lighting) else 0.0)
+        for tot, cmp_f, phys, vis, cam, exp, dep, lgt in results:
+            rewards.append(tot)
+            compile_flags.append(cmp_f)
+            phys_scores.append(phys)
+            vis_scores.append(vis)
+            cam_scores.append(cam)
+            exp_scores.append(exp)
+            depth_scores.append(dep)
+            light_flags.append(lgt)
 
     if callable(log_metric) and rewards:
         n = float(len(rewards))
