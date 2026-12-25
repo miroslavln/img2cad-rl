@@ -10,6 +10,7 @@ from typing import Any
 from PIL import Image
 import torch
 
+from blender_env.headless_blender import render_hero_pass
 from blender_env.refiner import run_multiturn_refinement
 from blender_env.reward import BlenderSceneSpec
 from run_nano_banana_eval import EVAL_DIR, NANO_BANANA_TASKS
@@ -33,6 +34,7 @@ def main() -> None:
     parser.add_argument("--samples", type=int, default=24, help="Cycles samples per turn")
     parser.add_argument("--resolution", type=int, default=384, help="Square render resolution")
     parser.add_argument("--out-dir", default="outputs/multiturn_refiner", help="Output directory")
+    parser.add_argument("--hero", action="store_true", help="Re-render the best turn at 1024px / 96 samples / 2K Poly Haven textures")
     parser.add_argument("--no-image-embed", action="store_true", help="Disable CLIP/DINOv2 (offline mode)")
     args = parser.parse_args()
 
@@ -78,6 +80,13 @@ def main() -> None:
                 f"(phys={t.reward['r_physics']:.3f}, vis={t.reward['r_visual']:.3f}, cam={t.reward['r_camera_light']:.3f}) "
                 f"[gen={t.gen_s:.1f}s, render={t.render_s:.1f}s]"
             )
+        hero_path: str | None = None
+        if args.hero and best.ok:
+            hp = out_dir / f"{sid}_hero_1024.png"
+            hres = render_hero_pass(best.code, render_out_path=hp, samples=96, resolution=1024, asset_res="2k")
+            if hres.ok and hp.exists():
+                hero_path = str(hp)
+                print(f"  Hero 1024px render saved -> {hp}")
         summary_rows.append(
             {
                 "scene_id": sid,
@@ -85,6 +94,7 @@ def main() -> None:
                 "turn1_reward": all_turns[0].reward["total"],
                 "best_reward": best.reward["total"],
                 "delta": round(float(best.reward["total"]) - float(all_turns[0].reward["total"]), 4),
+                "hero_render": hero_path,
                 "turns": [t.to_dict() for t in all_turns],
             }
         )

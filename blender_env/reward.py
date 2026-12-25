@@ -57,6 +57,8 @@ class BlenderRewardBreakdown:
     r_completeness: float
     r_camera_light: float
     r_visual: float
+    r_quality: float
+    r_lpips: float
     r_exposure: float
     r_ssim: float
     r_edge: float
@@ -78,6 +80,8 @@ _CLIP_CACHE: dict[str, tuple[Any, Any, str]] = {}
 _CLIP_LOCK = threading.Lock()
 _DINO_CACHE: dict[str, tuple[Any, Any, str]] = {}
 _DINO_LOCK = threading.Lock()
+_LPIPS_CACHE: dict[str, tuple[Any, str]] = {}
+_LPIPS_LOCK = threading.Lock()
 
 
 def compute_exposure_score(img: Image.Image) -> tuple[float, float, float]:
@@ -277,6 +281,76 @@ def compute_dinov2_similarity(
         return None
 
 
+def compute_lpips_similarity(
+    render_img: Image.Image,
+    target_img: Image.Image,
+    size: int = 256,
+) -> Optional[float]:
+    """Compute perceptual LPIPS similarity in [0, 1] (`1 - lpips_dist`) using `lpips` if installed."""
+    try:
+        import lpips  # type: ignore
+        import torch
+
+        with _LPIPS_LOCK:
+            if "alex" not in _LPIPS_CACHE:
+                device = "cuda" if torch.cuda.is_available() else "cpu"
+                net = lpips.LPIPS(net="alex").to(device)
+                net.eval()
+                _LPIPS_CACHE["alex"] = (net, device)
+            net, device = _LPIPS_CACHE["alex"]
+
+        a = np.asarray(render_img.convert("RGB").resize((size, size), Image.Resampling.BILINEAR), dtype=np.float32) / 127.5 - 1.0
+        b = np.asarray(target_img.convert("RGB").resize((size, size), Image.Resampling.BILINEAR), dtype=np.float32) / 127.5 - 1.0
+        ta = torch.from_numpy(a).permute(2, 0, 1).unsqueeze(0).to(device)
+        tb = torch.from_numpy(b).permute(2, 0, 1).unsqueeze(0).to(device)
+        with _LPIPS_LOCK, torch.inference_mode():
+            dist = float(net(ta, tb).item())
+        return float(np.clip(1.0 - dist, 0.0, 1.0))
+    except Exception:
+        return None
+
+
+_CLIP_IQA_PAIRS: tuple[tuple[str, str], ...] = (
+    ("a photorealistic architectural photograph", "a crude low-poly 3D render"),
+    ("realistic natural lighting, soft shadows, and PBR materials", "flat plastic CGI shading"),
+    ("a clean, sharp, high-quality professional interior photo", "a blurry noisy amateur render"),
+)
+
+
+def compute_clip_iqa_quality(
+    render_img: Image.Image,
+    target_img: Optional[Image.Image] = None,
+    clip_model_id: str = "openai/clip-vit-base-patch32",
+) -> Optional[float]:
+    """No-reference CLIP-IQA photorealism scorer in [0, 1], normalized against target quality when provided."""
+    try:
+        import torch
+
+        proc, mdl, device = _get_clip_model(clip_model_id)
+        prompts = [p for pair in _CLIP_IQA_PAIRS for p in pair]
+        imgs = [render_img.convert("RGB")]
+        if target_img is not None:
+            imgs.append(target_img.convert("RGB"))
+
+        inputs = proc(text=prompts, images=imgs, return_tensors="pt", padding=True, truncation=True)
+        inputs = {k: v.to(device) for k, v in inputs.items()}
+        with _CLIP_LOCK, torch.inference_mode():
+            logits = mdl(**inputs).logits_per_image.float()
+            probs = []
+            for i in range(len(_CLIP_IQA_PAIRS)):
+                pair_logits = logits[:, 2 * i : 2 * i + 2]
+                pair_prob = torch.softmax(pair_logits, dim=-1)[:, 0]
+                probs.append(pair_prob)
+            qual = torch.stack(probs, dim=-1).mean(dim=-1)
+            q_render = float(qual[0].item())
+            if target_img is not None and qual.shape[0] >= 2:
+                q_target = max(float(qual[1].item()), 0.35)
+                return float(np.clip(q_render / q_target, 0.0, 1.0))
+            return float(np.clip(q_render, 0.0, 1.0))
+    except Exception:
+        return None
+
+
 def compute_optional_clip_score(
     render_img: Image.Image,
     prompt: str,
@@ -304,6 +378,7 @@ def evaluate_blender_scene_result(
     use_clip: bool = False,
     use_image_embed: bool = True,
     use_dinov2: bool = True,
+    use_quality: bool = True,
 ) -> BlenderRewardBreakdown:
     """Compute anti-reward-hacking total reward in [0, 1] from a `BlenderSceneResult` + rendered image."""
     spec = spec or BlenderSceneSpec()
@@ -315,6 +390,8 @@ def evaluate_blender_scene_result(
             r_completeness=0.0,
             r_camera_light=0.0,
             r_visual=0.0,
+            r_quality=0.0,
+            r_lpips=0.0,
             r_exposure=0.0,
             r_ssim=0.0,
             r_edge=0.0,
@@ -352,10 +429,12 @@ def evaluate_blender_scene_result(
     r_cam_framing = 0.35 * scene_res.camera_visible_ratio + 0.65 * scene_res.camera_unoccluded_ratio
     r_camera_light = 0.55 * r_cam_framing + 0.45 * r_exposure
 
-    # Gate 4: Visual / Perceptual, Image-to-Image & Relative Depth Alignment (0.40)
+    # Gate 4: Visual / Perceptual, Image-to-Image & Relative Depth Alignment (0.37) + Photorealism Quality (0.08)
     r_ssim = 0.0
     r_edge = 0.0
     r_depth = 0.0
+    r_lpips = 0.0
+    r_quality = r_exposure
     visual_terms: list[float] = []
     if img is not None and spec.target_image is not None:
         r_img_sim, r_ssim, r_edge = compute_image_similarity(img, spec.target_image)
@@ -368,6 +447,14 @@ def evaluate_blender_scene_result(
             dino_sim = compute_dinov2_similarity(img, spec.target_image)
             if dino_sim is not None:
                 visual_terms.append(dino_sim)
+        if use_quality and os.environ.get("BLENDER_NO_CLIP_EMBED", "0") != "1":
+            lp = compute_lpips_similarity(img, spec.target_image)
+            if lp is not None:
+                r_lpips = lp
+                visual_terms.append(lp)
+            q_iqa = compute_clip_iqa_quality(img, spec.target_image)
+            if q_iqa is not None:
+                r_quality = q_iqa
     if (
         spec.target_depth_image is not None
         and scene_res.depth_render_path
@@ -399,7 +486,13 @@ def evaluate_blender_scene_result(
     completeness_guard = 0.55 + 0.45 * float(np.clip(r_completeness, 0.0, 1.0))
     visual_guard = 0.20 + 0.80 * float(np.clip(r_visual, 0.0, 1.0) ** 1.3)
 
-    raw_total = 0.25 * r_physics + 0.15 * r_completeness + 0.20 * r_camera_light + 0.40 * r_visual
+    raw_total = (
+        0.23 * r_physics
+        + 0.14 * r_completeness
+        + 0.18 * r_camera_light
+        + 0.37 * r_visual
+        + 0.08 * r_quality
+    )
     total = float(
         np.clip(
             raw_total * physics_guard * exposure_guard * occlusion_guard * completeness_guard * visual_guard,
@@ -418,6 +511,8 @@ def evaluate_blender_scene_result(
         r_completeness=float(np.clip(r_completeness, 0.0, 1.0)),
         r_camera_light=float(np.clip(r_camera_light, 0.0, 1.0)),
         r_visual=float(np.clip(r_visual, 0.0, 1.0)),
+        r_quality=float(np.clip(r_quality, 0.0, 1.0)),
+        r_lpips=float(np.clip(r_lpips, 0.0, 1.0)),
         r_exposure=r_exposure,
         r_ssim=r_ssim,
         r_edge=r_edge,
@@ -603,6 +698,8 @@ def trl_blender_format_reward_fn(
             or ("bpy.ops.import_" in code)
             or ("sl.add_" in code)
             or ("sl.place_polyhaven_model" in code)
+            or ("sl.place_asset" in code)
+            or ("sl.place_hunyuan_asset" in code)
         )
         has_mat = (
             ("materials.new" in code)

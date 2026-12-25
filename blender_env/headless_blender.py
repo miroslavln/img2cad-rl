@@ -268,7 +268,7 @@ _BLENDER_HARNESS_TEMPLATE = textwrap.dedent(
                 Vector((0.5 * (aabb[0] + aabb[1]), 0.5 * (aabb[2] + aabb[3]), 0.5 * (aabb[4] + aabb[5])))
             )
             lname = obj.name.lower()
-            is_structural.append(any(tag in lname for tag in ("floor", "ground", "wall", "ceiling", "room", "baseboard")))
+            is_structural.append(any(tag in lname for tag in ("floor", "ground", "wall", "ceiling", "room", "baseboard", "rug", "window", "art")))
 
             bm = bmesh.new()
             bm.from_object(obj, depsgraph)
@@ -537,3 +537,31 @@ def execute_headless_blender(
 
         stderr_tail = "\n".join((proc.stderr or proc.stdout or "").splitlines()[-12:])
         return BlenderSceneResult(ok=False, error=stderr_tail or f"Blender exited with code {proc.returncode}")
+
+
+def render_hero_pass(
+    bpy_code: str,
+    render_out_path: str | Path,
+    samples: int = 96,
+    resolution: int = 1024,
+    asset_res: str = "2k",
+    auto_light: bool = False,
+    timeout_s: float = 180.0,
+) -> BlenderSceneResult:
+    """Re-render a winning Blender script at hero quality (`1024px`, `96` Cycles samples, `2k` Poly Haven PBRs)."""
+    prev_res = os.environ.get("BLENDER_ASSET_RES")
+    os.environ["BLENDER_ASSET_RES"] = asset_res
+    try:
+        return execute_headless_blender(
+            bpy_code=bpy_code,
+            render_out_path=render_out_path,
+            samples=samples,
+            resolution=resolution,
+            auto_light=auto_light,
+            timeout_s=timeout_s,
+        )
+    finally:
+        if prev_res is None:
+            os.environ.pop("BLENDER_ASSET_RES", None)
+        else:
+            os.environ["BLENDER_ASSET_RES"] = prev_res

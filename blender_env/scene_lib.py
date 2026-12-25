@@ -235,6 +235,10 @@ def resolve_asset_id(query_or_id: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _default_asset_res(resolution: Optional[str] = None) -> str:
+    return resolution or os.environ.get("BLENDER_ASSET_RES", "1k")
+
+
 def set_hdri(
     asset_id: str = "studio_small_09",
     strength: float = 1.0,
@@ -242,10 +246,12 @@ def set_hdri(
     sun_energy: float = 2.8,
     sun_rot_deg: tuple[float, float, float] = (48.0, 14.0, 32.0),
     fallback_sky: tuple[float, float, float] = (0.46, 0.52, 0.62),
-    resolution: str = "1k",
+    resolution: Optional[str] = None,
 ) -> None:
     """Configure World lighting with a CC0 Poly Haven HDRI (or clean sky fallback) + key directional sun."""
     import bpy
+
+    res = _default_asset_res(resolution)
 
     world = bpy.data.worlds.new(f"World_{asset_id}")
     bpy.context.scene.world = world
@@ -261,7 +267,7 @@ def set_hdri(
     hdri_loaded = False
     if asset_id and os.environ.get("BLENDER_OFFLINE", "0") != "1":
         try:
-            hdr_path = fetch_polyhaven_hdri(asset_id=asset_id, resolution=resolution)
+            hdr_path = fetch_polyhaven_hdri(asset_id=asset_id, resolution=res)
             tex_coord = nt.nodes.new("ShaderNodeTexCoord")
             mapping = nt.nodes.new("ShaderNodeMapping")
             mapping.inputs["Rotation"].default_value = (0.0, 0.0, math.radians(rotation_z_deg))
@@ -321,10 +327,12 @@ def pbr_mat(
     uv_scale: float = 2.0,
     tint_strength: float = 0.0,
     emission_strength: float = 0.0,
-    resolution: str = "1k",
+    resolution: Optional[str] = None,
 ):
     """Create a Principled BSDF PBR material, optionally backed by CC0 Poly Haven image textures + color tint."""
     import bpy
+
+    res = _default_asset_res(resolution)
 
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
@@ -339,7 +347,7 @@ def pbr_mat(
 
     if polyhaven_tex and os.environ.get("BLENDER_OFFLINE", "0") != "1":
         try:
-            maps = fetch_polyhaven_texture(polyhaven_tex, resolution=resolution)
+            maps = fetch_polyhaven_texture(polyhaven_tex, resolution=res)
             if maps:
                 tc = nt.nodes.new("ShaderNodeTexCoord")
                 mp = nt.nodes.new("ShaderNodeMapping")
@@ -536,6 +544,14 @@ def add_room(
         add_box("RoomWallRightHeader", xy=(half_w, side_cy), size=(thick, depth, 0.45), z_base=height - 0.45, mat=wm)
         add_box("RoomWallRightBackPier", xy=(half_w, back_y - 0.55), size=(thick, 1.1, height - 1.0), z_base=0.55, mat=wm)
         add_box("RoomWallRightFrontPier", xy=(half_w, back_y - depth + 0.55), size=(thick, 1.1, height - 1.0), z_base=0.55, mat=wm)
+
+        # Dark architectural aluminum window frame + central mullion around the opening
+        frame_m = pbr_mat("WindowFrameMat", color=(0.12, 0.12, 0.13), metallic=0.75, roughness=0.35)
+        win_span = max(0.8, depth - 2.2)
+        win_h = max(0.8, height - 1.0)
+        add_box("RoomWindowFrameBottom", xy=(half_w, side_cy), size=(thick + 0.02, win_span, 0.05), z_base=0.55, mat=frame_m)
+        add_box("RoomWindowFrameTop", xy=(half_w, side_cy), size=(thick + 0.02, win_span, 0.05), z_base=height - 0.50, mat=frame_m)
+        add_box("RoomWindowMullion", xy=(half_w, side_cy), size=(thick + 0.01, 0.04, win_h), z_base=0.55, mat=frame_m)
 
         # Large soft daylight area portal just inside the window opening
         ld = bpy.data.lights.new("WindowDaylight", type="AREA")
@@ -817,6 +833,149 @@ def bounds(obj: Any) -> dict[str, float]:
         "depth": max(ys) - min(ys),
         "height": max(zs) - min(zs),
     }
+
+
+def add_rug(
+    name: str = "RoomRug",
+    xy: tuple[float, float] = (0.0, 0.0),
+    size: tuple[float, float] = (2.6, 1.8),
+    thickness: float = 0.014,
+    mat: Any = None,
+):
+    """Add a low-profile beveled area rug resting flush on `Z=0`."""
+    rm = mat or pbr_mat(f"{name}_Mat", color=(0.76, 0.72, 0.65), roughness=0.88, polyhaven_tex="fabric_pattern_07", uv_scale=2.5, tint_strength=0.45)
+    return add_box(name=name, xy=xy, size=(size[0], size[1], thickness), z_base=0.0, mat=rm, bevel=0.004)
+
+
+def add_wall_art(
+    name: str = "RoomWallArt",
+    xy: tuple[float, float] = (0.0, 2.25),
+    width: float = 1.1,
+    height: float = 0.85,
+    z_center: float = 1.65,
+    frame_mat: Any = None,
+    canvas_mat: Any = None,
+):
+    """Hang a framed minimalist artwork flush on the back wall."""
+    fm = frame_mat or pbr_mat(f"{name}_FrameMat", color=(0.16, 0.13, 0.10), roughness=0.40)
+    cm = canvas_mat or pbr_mat(f"{name}_CanvasMat", color=(0.86, 0.82, 0.74), roughness=0.82)
+    z0 = z_center - 0.5 * height
+    add_box(f"{name}_Frame", xy=xy, size=(width, 0.04, height), z_base=z0, mat=fm, bevel=0.005)
+    return add_box(f"{name}_Canvas", xy=(xy[0], xy[1] - 0.018), size=(width - 0.07, 0.015, height - 0.07), z_base=z0 + 0.035, mat=cm)
+
+
+def _import_and_ground_glb(
+    glb_path: Path,
+    name: str,
+    xy: tuple[float, float] = (0.0, 0.0),
+    z_base: float = 0.0,
+    target_height: Optional[float] = None,
+    rot_z_deg: float = 0.0,
+    tint_color: Optional[tuple[float, float, float]] = None,
+    tint_strength: float = 0.65,
+):
+    import bpy
+    from mathutils import Vector
+
+    before = set(bpy.context.scene.objects)
+    bpy.ops.import_scene.gltf(filepath=str(glb_path))
+    new_objs = [o for o in bpy.context.scene.objects if o not in before]
+    new_meshes = [o for o in new_objs if o.type == "MESH"]
+    non_mesh_names = [o.name for o in new_objs if o.type != "MESH"]
+    if not new_meshes:
+        raise RuntimeError(f"Imported GLTF '{glb_path}' contained no meshes.")
+
+    bpy.ops.object.select_all(action="DESELECT")
+    for m in new_meshes:
+        m.select_set(True)
+    bpy.context.view_layer.objects.active = new_meshes[0]
+    if len(new_meshes) > 1:
+        bpy.ops.object.join()
+    obj = bpy.context.view_layer.objects.active
+    for oname in non_mesh_names:
+        rem = bpy.data.objects.get(oname)
+        if rem is not None and rem != obj:
+            bpy.data.objects.remove(rem, do_unlink=True)
+
+    obj.name = name
+    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    bpy.context.view_layer.update()
+
+    corners = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
+    min_z = min(c.z for c in corners)
+    max_z = max(c.z for c in corners)
+    cur_h = max(max_z - min_z, 1e-4)
+
+    scale_f = (target_height / cur_h) if target_height is not None else 1.0
+    obj.scale = (scale_f, scale_f, scale_f)
+    obj.rotation_euler = (0.0, 0.0, math.radians(rot_z_deg))
+    bpy.context.view_layer.update()
+
+    corners = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
+    cx = 0.5 * (min(c.x for c in corners) + max(c.x for c in corners))
+    cy = 0.5 * (min(c.y for c in corners) + max(c.y for c in corners))
+    mz = min(c.z for c in corners)
+    obj.location = (
+        obj.location.x + (xy[0] - cx),
+        obj.location.y + (xy[1] - cy),
+        obj.location.z + (z_base - mz),
+    )
+    bpy.context.view_layer.update()
+
+    if tint_color is not None:
+        _tint_imported_materials(obj, tint_color=tint_color, strength=tint_strength)
+    return obj
+
+
+def place_hunyuan_asset(
+    image_or_glb: str | Path,
+    name: str = "HunyuanHeroAsset",
+    xy: tuple[float, float] = (0.0, 0.0),
+    z_base: float = 0.0,
+    target_height: Optional[float] = None,
+    rot_z_deg: float = 0.0,
+    crop_box: Optional[tuple[float, float, float, float]] = None,
+    tint_color: Optional[tuple[float, float, float]] = None,
+    tint_strength: float = 0.65,
+    fallback_asset: Optional[str] = None,
+    fallback_fn: Optional[Callable[[], Any]] = None,
+):
+    """Generate a custom 3D `.glb` mesh via Hunyuan3D-2 from a reference image/crop and place it grounded in Blender."""
+    try:
+        src = Path(image_or_glb)
+        if src.suffix.lower() in (".glb", ".gltf") and src.exists():
+            glb_path = src
+        else:
+            from blender_env.hunyuan3d import crop_hero_object, generate_hunyuan3d_glb
+
+            inp = crop_hero_object(src, box_norm=crop_box) if crop_box is not None else src
+            glb_path = generate_hunyuan3d_glb(inp)
+        return _import_and_ground_glb(
+            glb_path=glb_path,
+            name=name,
+            xy=xy,
+            z_base=z_base,
+            target_height=target_height,
+            rot_z_deg=rot_z_deg,
+            tint_color=tint_color,
+            tint_strength=tint_strength,
+        )
+    except Exception:
+        if fallback_asset:
+            return place_asset(
+                fallback_asset,
+                name=name,
+                xy=xy,
+                z_base=z_base,
+                target_height=target_height,
+                rot_z_deg=rot_z_deg,
+                tint_color=tint_color,
+                tint_strength=tint_strength,
+                fallback_fn=fallback_fn,
+            )
+        if callable(fallback_fn):
+            return fallback_fn()
+        raise
 
 
 def place_asset(
