@@ -483,6 +483,7 @@ def add_box(
     rot_z_deg: float = 0.0,
     mat: Any = None,
     bevel: float = 0.0,
+    **_extra: Any,
 ):
     """Add a box whose bottom rests flush at `z_base`."""
     import bpy
@@ -508,6 +509,7 @@ def add_cyl(
     vertices: int = 48,
     mat: Any = None,
     bevel: float = 0.0,
+    **_extra: Any,
 ):
     """Add a smooth cylinder whose bottom rests flush at `z_base`."""
     import bpy
@@ -839,8 +841,10 @@ def add_arch(
     pillar_r: float = 0.24,
     lintel_h: float = 0.42,
     mat: Any = None,
+    **_extra: Any,
 ) -> None:
     """Build a classical grounded limestone arch with stepped plinth bases, capitals, and beveled lintel."""
+    mat = mat or _extra.get("pillar_mat") or _extra.get("lintel_mat") or _extra.get("stone_mat")
     half = 0.5 * span
     base_h = 0.14
     cap_h = 0.12
@@ -1229,6 +1233,7 @@ def place_glb(
     rot_z_deg: float = 0.0,
     tint_color: Optional[tuple[float, float, float]] = None,
     tint_strength: float = 0.65,
+    **_extra: Any,
 ):
     """Import any local `.glb`/`.gltf` mesh (e.g. Hunyuan3D-2 output), center at `xy`, scale, and ground at `z_base`."""
     import bpy
@@ -1236,7 +1241,17 @@ def place_glb(
 
     p = Path(glb_path)
     if not p.exists():
-        raise FileNotFoundError(f"GLB/GLTF file not found: {p}")
+        # Graceful fallback to Poly Haven catalog if a hallucinated/missing GLB path is passed
+        return place_asset(
+            query_or_id=name or p.stem,
+            name=name or p.stem,
+            xy=xy,
+            z_base=z_base,
+            target_height=target_height,
+            rot_z_deg=rot_z_deg,
+            tint_color=tint_color,
+            tint_strength=tint_strength,
+        )
 
     before = set(bpy.context.scene.objects)
     bpy.ops.import_scene.gltf(filepath=str(p))

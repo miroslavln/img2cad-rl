@@ -50,10 +50,12 @@ def _detect_hero_objects_vlm(
         print(f"[Stage 1] Loaded cached detections from {cache_json}")
         return json.loads(cache_json.read_text(encoding="utf-8"))
 
+    rembg_session = None
     rembg_remove = None
     try:
-        from rembg import remove as _rm
+        from rembg import new_session, remove as _rm
 
+        rembg_session = new_session("u2net")
         rembg_remove = _rm
     except Exception:
         print("[Stage 1] Warning: `rembg` not installed; saving RGB crops directly.")
@@ -101,6 +103,24 @@ def _detect_hero_objects_vlm(
                 parsed = json.loads(m.group(0))
             except Exception:
                 parsed = []
+        if not parsed:
+            # Fallback: extract individual JSON objects with bbox_2d even if array brackets were malformed
+            for om in re.finditer(r"\{[^{}]*\"bbox_2d\"[^{}]*\}", raw):
+                try:
+                    parsed.append(json.loads(om.group(0)))
+                except Exception:
+                    pass
+        if not parsed:
+            print(f"    [Detect retry] {sid} raw={raw[:160]!r}")
+            with torch.inference_mode():
+                out_ids = model.generate(**inputs, max_new_tokens=384, do_sample=True, temperature=0.4)
+            raw2 = processor.decode(out_ids[0, inputs["input_ids"].shape[1] :], skip_special_tokens=True)
+            m2 = _JSON_ARRAY_RE.search(raw2)
+            if m2:
+                try:
+                    parsed = json.loads(m2.group(0))
+                except Exception:
+                    parsed = []
 
         scene_objs: list[dict[str, Any]] = []
         for idx, item in enumerate(parsed[:4]):
@@ -118,7 +138,7 @@ def _detect_hero_objects_vlm(
             crop = im.crop((px1, py1, px2, py2))
             if rembg_remove is not None:
                 try:
-                    crop = rembg_remove(crop).convert("RGBA")
+                    crop = rembg_remove(crop, session=rembg_session).convert("RGBA")
                 except Exception:
                     crop = crop.convert("RGBA")
             label = re.sub(r"[^a-zA-Z0-9_]+", "_", str(item.get("label", f"obj_{idx}"))).strip("_") or f"obj_{idx}"
@@ -195,13 +215,17 @@ def _generate_hunyuan3d_glbs(
                 mesh = shape_pipe(image=cond_im, num_inference_steps=20)[0]
                 if paint_pipe is not None:
                     try:
-                        mesh = paint_pipe(mesh, image=cond_im)
+                        mesh = paint_pipe(mesh, image=cond_im.convert("RGB"))
+                        painted_tag = "PAINTED"
                     except Exception as pexc:
+                        painted_tag = f"UNPAINTED({str(pexc)[:40]})"
                         print(f"    [Paint warn] {sid}/{obj['label']}: {pexc}")
+                else:
+                    painted_tag = "SHAPE_ONLY"
                 mesh.export(str(glb_path))
                 obj["glb_path"] = str(glb_path)
                 total_ok += 1
-                print(f"  [Hunyuan3D-2] {sid}/{obj['label']:<20} -> {glb_path.name} ({glb_path.stat().st_size//1024} KB, {time.perf_counter()-t0:.1f}s)")
+                print(f"  [Hunyuan3D-2 {painted_tag}] {sid}/{obj['label']:<20} -> {glb_path.name} ({glb_path.stat().st_size//1024} KB, {time.perf_counter()-t0:.1f}s)")
             except Exception as exc:
                 print(f"  [Hunyuan3D-2 FAIL] {sid}/{obj['label']}: {exc}")
 
@@ -274,7 +298,10 @@ def _assemble_and_refine_scenes(
                 + glb_lines
             )
         else:
-            glb_block = ""
+            glb_block = (
+                "\n\nNo custom `.glb` files were generated for this scene. "
+                "Use `sl.place_asset(...)` with verified Poly Haven models and `scene_lib` helpers ONLY (do NOT call `sl.place_glb`)."
+            )
 
         arch_hint = (
             "\nArchitectural tips: For indoor rooms with windows, use `sl.add_room(..., window_side='left' or 'right', "
