@@ -25,6 +25,7 @@ OUT_DIR = Path(__file__).resolve().parent / "outputs" / "nano_banana_eval"
 NANO_BANANA_TASKS: list[dict[str, Any]] = [
     {
         "scene_id": "modern_dining_room",
+        "split": "in_domain",
         "image": "modern_dining_room.png",
         "prompt": (
             "Modern minimalist dining room with dark slate tile floor, warm plaster back wall, "
@@ -53,6 +54,7 @@ sl.place_asset("brass_vase_03", name="BrassCenterpieceVase", xy=(0.0, 0.25), z_b
     },
     {
         "scene_id": "stone_courtyard_arch",
+        "split": "in_domain",
         "image": "stone_courtyard_arch.png",
         "prompt": (
             "Sunlit limestone courtyard monument with stone plaza floor, two tall cylindrical limestone pillars "
@@ -80,6 +82,7 @@ sl.add_sphere("BronzeSphere", xy=(0.0, -0.55), radius=0.36, z_base=1.02, mat=m_b
     },
     {
         "scene_id": "gallery_sculpture_hall",
+        "split": "in_domain",
         "image": "gallery_sculpture_hall.png",
         "prompt": (
             "Contemporary art museum gallery with dark gray concrete floor and three stepped white cylindrical pedestals "
@@ -111,6 +114,7 @@ sl.add_sphere("TerracottaSculpt", xy=(1.18, 0.20), radius=0.26, z_base=0.56, mat
     },
     {
         "scene_id": "cozy_living_lounge",
+        "split": "in_domain",
         "image": "cozy_living_lounge.png",
         "prompt": (
             "Cozy modern living room with warm hardwood oak floor, navy blue fabric sofa against the back wall, "
@@ -133,6 +137,223 @@ sl.add_room(width=5.8, depth=5.4, height=3.1, floor_mat=m_floor, wall_mat=m_wall
 sl.place_asset("sofa_02", name="NavySofa", xy=(-0.10, 1.25), z_base=0.0, target_height=0.86, rot_z_deg=0, tint_color=(0.12, 0.20, 0.36), tint_strength=0.82)
 sl.place_asset("CoffeeTable_01", name="WalnutCoffeeTable", xy=(-0.15, -0.15), z_base=0.0, target_height=0.42, rot_z_deg=0)
 sl.add_floor_lamp("BrassFloorLamp", xy=(1.55, 1.25), height=1.78, metal_mat=m_brass, shade_mat=m_shade, bulb_energy=55.0)
+""",
+    },
+    {
+        "scene_id": "scandi_bedroom",
+        "split": "out_of_domain",
+        "image": "scandi_bedroom.jpg",
+        "prompt": (
+            "Sunlit minimalist Scandinavian bedroom with light oak hardwood floor, warm off-white plaster walls, "
+            "low wooden platform bed with crisp white bedding, flanking wooden nightstands, woven beige area rug, "
+            "and a tall window on the left with soft morning sunlight."
+        ),
+        "min_objects": 6,
+        "min_materials": 4,
+        "required_keywords": ["floor", "bed", "nightstand", "rug"],
+        "baseline_script": """import scene_lib as sl
+
+sl.set_hdri("brown_photostudio_02", strength=0.35, sun_energy=0.0)
+sl.set_camera(location=(1.9, -3.2, 1.35), target=(0.0, 0.70, 0.70), lens=36, dof_fstop=4.5)
+
+m_floor = sl.pbr_mat("OakFloorMat", color=(0.64, 0.48, 0.30), roughness=0.40, polyhaven_tex="wood_floor", uv_scale=0.95, tint_strength=0.25)
+m_wall = sl.pbr_mat("PlasterWallMat", color=(0.93, 0.91, 0.87), roughness=0.82, polyhaven_tex="plastered_wall", uv_scale=0.8, tint_strength=0.30)
+
+sl.add_room(width=5.8, depth=5.6, height=3.0, floor_mat=m_floor, wall_mat=m_wall, window_side="left", window_light_energy=280.0)
+sl.add_rug("BedroomRug", xy=(0.0, 0.45), size=(3.0, 2.2))
+sl.add_bed("PlatformBed", xy=(0.0, 0.95), size=(1.75, 2.05, 0.50))
+sl.place_asset("ClassicNightstand_01", name="NightstandLeft", xy=(-1.32, 1.65), z_base=0.0, target_height=0.58)
+sl.place_asset("ClassicNightstand_01", name="NightstandRight", xy=(1.32, 1.65), z_base=0.0, target_height=0.58)
+""",
+    },
+    {
+        "scene_id": "modern_home_office",
+        "split": "out_of_domain",
+        "image": "modern_home_office.jpg",
+        "prompt": (
+            "Modern sunlit home office with warm hardwood floor, light gray walls, oak wood desk, ergonomic chair, "
+            "brass desk lamp, tall wooden bookshelf against the back wall, and a potted plant in the corner."
+        ),
+        "min_objects": 6,
+        "min_materials": 4,
+        "required_keywords": ["floor", "desk", "chair", "shelf", "plant"],
+        "baseline_script": """import scene_lib as sl
+
+sl.set_hdri("studio_small_09", strength=0.35, sun_energy=0.0)
+sl.set_camera(location=(2.0, -3.1, 1.45), target=(0.0, 0.55, 0.85), lens=38, dof_fstop=5.0)
+
+m_floor = sl.pbr_mat("OakFloorMat", color=(0.56, 0.38, 0.22), roughness=0.40, polyhaven_tex="wood_floor", uv_scale=0.95, tint_strength=0.25)
+m_wall = sl.pbr_mat("GrayWallMat", color=(0.86, 0.87, 0.88), roughness=0.80, polyhaven_tex="grey_plaster", uv_scale=0.8, tint_strength=0.30)
+
+sl.add_room(width=5.8, depth=5.4, height=3.1, floor_mat=m_floor, wall_mat=m_wall, window_side="right", window_light_energy=280.0)
+desk = sl.place_asset("metal_office_desk", name="OfficeDesk", xy=(0.0, 0.05), z_base=0.0, target_height=0.75)
+db = sl.bounds(desk)
+sl.place_asset("GreenChair_01", name="OfficeChair", xy=(0.0, db["min_y"] - 0.55), z_base=0.0, target_height=0.84, rot_z_deg=0, tint_color=(0.18, 0.22, 0.28), tint_strength=0.80)
+sl.place_asset("desk_lamp_arm_01", name="DeskLamp", xy=(db["max_x"] - 0.20, 0.05), z_base=db["max_z"], target_height=0.45)
+sl.place_asset("Shelf_01", name="Bookshelf", xy=(-1.75, 1.55), z_base=0.0, target_height=1.95)
+sl.place_asset("potted_plant_01", name="CornerPlant", xy=(1.75, 1.45), z_base=0.0, target_height=1.15)
+""",
+    },
+    {
+        "scene_id": "minimalist_kitchen_island",
+        "split": "out_of_domain",
+        "image": "minimalist_kitchen_island.jpg",
+        "prompt": (
+            "Minimalist modern kitchen with a white marble waterfall island in the center, three barstools lined up "
+            "in front, two matte black brass-accented pendant lamps hanging above, and light oak back cabinets."
+        ),
+        "min_objects": 7,
+        "min_materials": 4,
+        "required_keywords": ["floor", "island", "barstool", "pendant"],
+        "baseline_script": """import scene_lib as sl
+
+sl.set_hdri("studio_small_09", strength=0.35, sun_energy=0.0)
+sl.set_camera(location=(2.1, -3.2, 1.50), target=(0.0, 0.35, 0.92), lens=38, dof_fstop=5.6)
+
+m_floor = sl.pbr_mat("FloorMat", color=(0.56, 0.40, 0.25), roughness=0.40, polyhaven_tex="wood_floor", uv_scale=0.95, tint_strength=0.25)
+m_wall = sl.pbr_mat("WallMat", color=(0.93, 0.92, 0.90), roughness=0.80, polyhaven_tex="plastered_wall", uv_scale=0.8, tint_strength=0.30)
+m_cab = sl.pbr_mat("CabinetMat", color=(0.74, 0.58, 0.38), roughness=0.42, polyhaven_tex="wood_floor", uv_scale=1.5, tint_strength=0.30)
+
+sl.add_room(width=6.6, depth=5.8, height=3.1, floor_mat=m_floor, wall_mat=m_wall, window_side="right", window_light_energy=280.0)
+sl.add_box("BackCabinets", xy=(0.0, 1.95), size=(4.2, 0.62, 0.90), z_base=0.0, mat=m_cab, bevel=0.008)
+sl.add_kitchen_island("MarbleIsland", xy=(0.0, 0.25), size=(2.35, 0.95, 0.92))
+for i, sx in enumerate((-0.72, 0.0, 0.72)):
+    sl.place_asset("bar_chair_round_01", name=f"Barstool_{i}", xy=(sx, -0.58), z_base=0.0, target_height=0.68)
+sl.add_pendant_lamp("PendantLeft", xy=(-0.58, 0.25), ceiling_z=3.1, drop=0.95)
+sl.add_pendant_lamp("PendantRight", xy=(0.58, 0.25), ceiling_z=3.1, drop=0.95)
+""",
+    },
+    {
+        "scene_id": "cafe_bistro_corner",
+        "split": "out_of_domain",
+        "image": "cafe_bistro_corner.jpg",
+        "prompt": (
+            "Cozy cafe bistro corner with terracotta tile floor, warm cream walls, round marble-top bistro table, "
+            "two bentwood cafe chairs, small ceramic vase on the table, window morning light, and a potted olive tree."
+        ),
+        "min_objects": 5,
+        "min_materials": 4,
+        "required_keywords": ["floor", "table", "chair", "plant"],
+        "baseline_script": """import scene_lib as sl
+
+sl.set_hdri("brown_photostudio_02", strength=0.40, sun_energy=0.0)
+sl.set_camera(location=(1.8, -2.9, 1.38), target=(0.0, 0.25, 0.75), lens=38, dof_fstop=4.5)
+
+m_floor = sl.pbr_mat("TerracottaFloorMat", color=(0.70, 0.42, 0.28), roughness=0.58, polyhaven_tex="terracotta_floor_tiles", uv_scale=0.9, tint_strength=0.35)
+m_wall = sl.pbr_mat("CreamWallMat", color=(0.93, 0.89, 0.81), roughness=0.80, polyhaven_tex="plastered_wall", uv_scale=0.8, tint_strength=0.30)
+
+sl.add_room(width=5.6, depth=5.2, height=3.1, floor_mat=m_floor, wall_mat=m_wall, window_side="right", window_light_energy=300.0)
+tbl = sl.place_asset("round_wooden_table_01", name="BistroTable", xy=(0.0, 0.25), z_base=0.0, target_height=0.75)
+tb = sl.bounds(tbl)
+sl.place_asset("dining_chair_02", name="CafeChairLeft", xy=(tb["min_x"] - 0.36, 0.25), z_base=0.0, target_height=0.82, rot_z_deg=90)
+sl.place_asset("dining_chair_02", name="CafeChairRight", xy=(tb["max_x"] + 0.36, 0.25), z_base=0.0, target_height=0.82, rot_z_deg=-90)
+sl.place_asset("ceramic_vase_01", name="TableVase", xy=(0.0, 0.25), z_base=tb["max_z"], target_height=0.22)
+sl.place_asset("potted_plant_02", name="OlivePlant", xy=(-1.55, 1.55), z_base=0.0, target_height=1.25)
+""",
+    },
+    {
+        "scene_id": "japanese_zen_patio",
+        "split": "out_of_domain",
+        "image": "japanese_zen_patio.jpg",
+        "prompt": (
+            "Serene Japanese zen garden patio with warm cedar wood deck, raked white gravel beside the deck, "
+            "stone lantern, sculptural potted plant/bonsai, and soft golden afternoon sunlight."
+        ),
+        "min_objects": 5,
+        "min_materials": 4,
+        "required_keywords": ["floor", "lantern", "plant"],
+        "baseline_script": """import scene_lib as sl
+
+sl.set_hdri("kloofendal_48d_partly_cloudy_puresky", strength=1.05, rotation_z_deg=55, sun_energy=4.2, sun_rot_deg=(38, 12, 50))
+sl.set_camera(location=(2.6, -3.8, 1.45), target=(0.0, 0.45, 0.72), lens=40, dof_fstop=5.0)
+
+m_gravel = sl.pbr_mat("GravelMat", color=(0.82, 0.81, 0.78), roughness=0.86, polyhaven_tex="monastery_stone_floor", uv_scale=1.2, tint_strength=0.45)
+m_deck = sl.pbr_mat("CedarDeckMat", color=(0.60, 0.40, 0.22), roughness=0.48, polyhaven_tex="wood_floor_deck", uv_scale=1.1, tint_strength=0.30)
+m_shoji = sl.pbr_mat("ShojiWallMat", color=(0.92, 0.90, 0.85), roughness=0.78)
+m_stone = sl.pbr_mat("StoneMat", color=(0.56, 0.56, 0.53), roughness=0.78)
+
+sl.add_floor("GravelGround", size=(12.0, 12.0), mat=m_gravel)
+sl.add_box("CedarDeck", xy=(0.0, 1.15), size=(5.2, 2.4, 0.14), z_base=0.0, mat=m_deck, bevel=0.01)
+sl.add_wall("ShojiBackWall", xy=(0.0, 2.35), width=5.2, height=2.6, mat=m_shoji)
+sl.place_asset("Lantern_01", name="StoneLantern", xy=(1.35, -0.55), z_base=0.0, target_height=0.95)
+sl.place_asset("potted_plant_01", name="BonsaiPlanter", xy=(-1.15, 0.95), z_base=0.14, target_height=0.88)
+""",
+    },
+    {
+        "scene_id": "mediterranean_colonnade",
+        "split": "out_of_domain",
+        "image": "mediterranean_colonnade.jpg",
+        "prompt": (
+            "Sunlit Mediterranean stone courtyard colonnade with three repeating sandstone arches on cylindrical "
+            "columns, warm terracotta floor tiles, terracotta planters with green plants, and deep blue clear sky."
+        ),
+        "min_objects": 6,
+        "min_materials": 3,
+        "required_keywords": ["floor", "colonnade", "pillar", "plant"],
+        "baseline_script": """import scene_lib as sl
+
+sl.set_hdri("kloofendal_48d_partly_cloudy_puresky", strength=1.15, rotation_z_deg=40, sun_energy=5.5, sun_rot_deg=(46, 12, 38))
+sl.set_camera(location=(2.8, -4.4, 1.55), target=(0.0, 0.75, 1.35), lens=38, dof_fstop=5.6)
+
+m_tile = sl.pbr_mat("TerracottaFloorMat", color=(0.74, 0.44, 0.28), roughness=0.62, polyhaven_tex="terracotta_floor_tiles", uv_scale=0.85, tint_strength=0.35)
+m_sand = sl.pbr_mat("SandstoneMat", color=(0.86, 0.78, 0.65), roughness=0.74, polyhaven_tex="clay_plaster", uv_scale=0.85, tint_strength=0.35)
+
+sl.add_floor("ColonnadePlaza", size=(16.0, 16.0), mat=m_tile)
+sl.add_colonnade("StoneColonnade", xy=(0.0, 1.25), count=3, span=1.95, pillar_h=2.55, pillar_r=0.22, lintel_h=0.44, mat=m_sand)
+sl.place_asset("potted_plant_01", name="PlanterLeft", xy=(-1.95, -0.35), z_base=0.0, target_height=1.05)
+sl.place_asset("potted_plant_02", name="PlanterRight", xy=(1.95, -0.35), z_base=0.0, target_height=1.05)
+""",
+    },
+    {
+        "scene_id": "industrial_loft_studio",
+        "split": "out_of_domain",
+        "image": "industrial_loft_studio.jpg",
+        "prompt": (
+            "Industrial artist loft studio with exposed red brick back wall, dark polished concrete floor, "
+            "cognac brown leather sofa, low metal-and-wood coffee table, large framed wall art, and tall left window."
+        ),
+        "min_objects": 5,
+        "min_materials": 4,
+        "required_keywords": ["floor", "sofa", "table", "art"],
+        "baseline_script": """import scene_lib as sl
+
+sl.set_hdri("photo_studio_loft_hall", strength=0.35, sun_energy=0.0)
+sl.set_camera(location=(1.9, -3.2, 1.40), target=(0.0, 0.60, 0.85), lens=36, dof_fstop=4.5)
+
+m_floor = sl.pbr_mat("LoftConcreteMat", color=(0.20, 0.21, 0.23), roughness=0.32, polyhaven_tex="concrete_floor_02", uv_scale=0.85, tint_strength=0.45)
+m_brick = sl.pbr_mat("BrickWallMat", color=(0.56, 0.26, 0.18), roughness=0.78, polyhaven_tex="brick_4", uv_scale=0.75, tint_strength=0.40)
+
+sl.add_room(width=6.4, depth=5.8, height=3.3, floor_mat=m_floor, wall_mat=m_brick, window_side="left", window_light_energy=290.0)
+sl.place_asset("sofa_03", name="LeatherSofa", xy=(0.0, 1.30), z_base=0.0, target_height=0.86, tint_color=(0.48, 0.24, 0.12), tint_strength=0.78)
+sl.place_asset("industrial_coffee_table", name="IndustrialTable", xy=(0.0, -0.15), z_base=0.0, target_height=0.44)
+sl.add_wall_art("LoftCanvasArt", xy=(0.0, 2.35), width=1.35, height=0.95, z_center=1.78)
+sl.place_asset("potted_plant_01", name="LoftPlant", xy=(1.85, 1.65), z_base=0.0, target_height=1.25)
+""",
+    },
+    {
+        "scene_id": "botanical_conservatory",
+        "split": "out_of_domain",
+        "image": "botanical_conservatory.jpg",
+        "prompt": (
+            "Bright glass botanical conservatory greenhouse with stone flagstone floor, dark garden bench in the center, "
+            "and lush terracotta-potted tropical plants and ferns arranged around the perimeter in diffused daylight."
+        ),
+        "min_objects": 6,
+        "min_materials": 3,
+        "required_keywords": ["floor", "bench", "plant"],
+        "baseline_script": """import scene_lib as sl
+
+sl.set_hdri("kloofendal_48d_partly_cloudy_puresky", strength=1.0, rotation_z_deg=25, sun_energy=2.5, sun_rot_deg=(55, 10, 30))
+sl.set_camera(location=(2.2, -3.5, 1.42), target=(0.0, 0.45, 0.78), lens=38, dof_fstop=5.0)
+
+m_floor = sl.pbr_mat("FlagstoneFloorMat", color=(0.62, 0.60, 0.56), roughness=0.68, polyhaven_tex="monastery_stone_floor", uv_scale=0.8, tint_strength=0.30)
+
+sl.add_floor("ConservatoryFloor", size=(10.0, 10.0), mat=m_floor)
+sl.place_asset("painted_wooden_bench", name="GardenBench", xy=(0.0, 0.45), z_base=0.0, target_height=0.85, tint_color=(0.12, 0.28, 0.18), tint_strength=0.82)
+sl.place_asset("potted_plant_01", name="PlantBackLeft", xy=(-1.55, 1.45), z_base=0.0, target_height=1.20)
+sl.place_asset("potted_plant_02", name="PlantBackRight", xy=(1.55, 1.45), z_base=0.0, target_height=1.15)
+sl.place_asset("calathea_orbifolia_01", name="PlantFrontLeft", xy=(-1.65, -0.35), z_base=0.0, target_height=0.75)
+sl.place_asset("fern_02", name="PlantFrontRight", xy=(1.65, -0.35), z_base=0.0, target_height=0.68)
 """,
     },
 ]
@@ -278,6 +499,7 @@ def main() -> None:
         report_items.append(
             {
                 "scene_id": sid,
+                "split": task.get("split", "in_domain"),
                 "target_image": str(tgt_p),
                 "render_image": str(out_png) if res.ok else None,
                 "ok": res.ok,
@@ -289,16 +511,26 @@ def main() -> None:
 
     sheet_path = out_dir / "nano_banana_contact_sheet.png"
     save_contact_sheet(sheet_rows, sheet_path)
+    in_items = [x for x in report_items if x.get("split") == "in_domain"]
+    ood_items = [x for x in report_items if x.get("split") == "out_of_domain"]
+    in_mean = round(sum(x["reward"]["total"] for x in in_items) / len(in_items), 4) if in_items else 0.0
+    ood_mean = round(sum(x["reward"]["total"] for x in ood_items) / len(ood_items), 4) if ood_items else 0.0
     summary = {
         "adapter": args.adapter,
         "total_runtime_s": round(time.perf_counter() - t0, 2),
+        "num_scenes": len(report_items),
         "mean_reward": round(sum(x["reward"]["total"] for x in report_items) / len(report_items), 4),
+        "in_domain_mean_reward": in_mean,
+        "out_of_domain_mean_reward": ood_mean,
         "compile_rate": round(sum(1.0 for x in report_items if x["ok"]) / len(report_items), 4),
         "contact_sheet": str(sheet_path),
         "items": report_items,
     }
     (out_dir / "nano_banana_report.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    print(f"\nMean Reward: {summary['mean_reward']:.4f} | Compile Rate: {summary['compile_rate']:.0%}")
+    print(
+        f"\nMean Reward ({len(report_items)} scenes): {summary['mean_reward']:.4f} "
+        f"(In-Domain 4: {in_mean:.4f} | Out-of-Domain 8: {ood_mean:.4f}) | Compile Rate: {summary['compile_rate']:.0%}"
+    )
     print(f"Saved Nano Banana contact sheet -> {sheet_path}")
 
 

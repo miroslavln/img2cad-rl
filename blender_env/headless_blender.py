@@ -268,7 +268,9 @@ _BLENDER_HARNESS_TEMPLATE = textwrap.dedent(
                 Vector((0.5 * (aabb[0] + aabb[1]), 0.5 * (aabb[2] + aabb[3]), 0.5 * (aabb[4] + aabb[5])))
             )
             lname = obj.name.lower()
-            is_structural.append(any(tag in lname for tag in ("floor", "ground", "wall", "ceiling", "room", "baseboard", "rug", "window", "art")))
+            is_structural.append(
+                any(tag in lname for tag in ("floor", "ground", "wall", "ceiling", "room", "baseboard", "rug", "window", "art", "pendant", "chandelier"))
+            )
 
             bm = bmesh.new()
             bm.from_object(obj, depsgraph)
@@ -300,6 +302,13 @@ _BLENDER_HARNESS_TEMPLATE = textwrap.dedent(
             ax0, ax1, ay0, ay1, az0, az1 = aabbs[i]
             for j in range(i + 1, len(bvh_trees)):
                 if is_structural[i] and is_structural[j]:
+                    continue
+                # Skip internal sub-parts of the same compound furniture assembly (e.g. PlatformBed_Frame vs PlatformBed_Headboard)
+                ni, nj = meshes[i].name, meshes[j].name
+                if "_" in ni and "_" in nj and ni.split("_", 1)[0] == nj.split("_", 1)[0]:
+                    continue
+                # Furniture resting on a thin floor rug is physically valid
+                if ("rug" in ni.lower()) or ("rug" in nj.lower()):
                     continue
                 bx0, bx1, by0, by1, bz0, bz1 = aabbs[j]
                 if (

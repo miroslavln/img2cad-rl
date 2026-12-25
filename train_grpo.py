@@ -362,6 +362,7 @@ def create_unsloth_grpo_trainer(
     callbacks: list[Any] | None = None,
     sft_steps: int = 0,
     sft_lr: float = 1e-4,
+    init_lora: str | None = None,
 ):
     """Instantiate Unsloth `FastVisionModel` + optional `vLLM` standby + `GRPOTrainer` for 10 GB+ GPUs."""
     from unsloth import FastVisionModel
@@ -428,6 +429,25 @@ def create_unsloth_grpo_trainer(
         use_gradient_checkpointing="unsloth",
         random_state=3407,
     )
+
+    if init_lora:
+        from peft import set_peft_model_state_dict
+        from safetensors.torch import load_file as load_safetensors
+
+        init_dir = Path(init_lora)
+        st_path = init_dir / "adapter_model.safetensors"
+        bin_path = init_dir / "adapter_model.bin"
+        if st_path.exists():
+            lora_sd = load_safetensors(str(st_path))
+        elif bin_path.exists():
+            lora_sd = torch.load(str(bin_path), map_location="cpu")
+        else:
+            raise FileNotFoundError(f"--init-lora directory missing adapter_model.safetensors/.bin: {init_dir}")
+        res_load = set_peft_model_state_dict(model, lora_sd)
+        print(
+            f"[Unsloth] Warm-started LoRA weights from {init_dir} "
+            f"(loaded={len(lora_sd)} tensors, unexpected={len(getattr(res_load, 'unexpected_keys', []))})"
+        )
 
     if sft_steps > 0:
         run_sft_warmup(
@@ -498,6 +518,7 @@ def create_grpo_trainer(
     callbacks: list[Any] | None = None,
     sft_steps: int = 0,
     sft_lr: float = 1e-4,
+    init_lora: str | None = None,
 ):
     """Instantiate a native HF QLoRA / bf16 LoRA `GRPOTrainer` (supports co-located vLLM & HF Hub sync)."""
     from peft import LoraConfig
@@ -685,6 +706,11 @@ def main() -> None:
         help="Resume training from an existing checkpoint directory or 'true'",
     )
     parser.add_argument(
+        "--init-lora",
+        default=None,
+        help="Warm-start LoRA adapter weights from a previous phase's final_lora_adapter directory (keeps fresh optimizer/schedule)",
+    )
+    parser.add_argument(
         "--num-procedural-variations",
         type=int,
         default=0,
@@ -828,6 +854,7 @@ def main() -> None:
             callbacks=callbacks,
             sft_steps=args.sft_steps,
             sft_lr=args.sft_lr,
+            init_lora=args.init_lora,
         )
     else:
         trainer = create_grpo_trainer(
@@ -848,6 +875,7 @@ def main() -> None:
             callbacks=callbacks,
             sft_steps=args.sft_steps,
             sft_lr=args.sft_lr,
+            init_lora=args.init_lora,
         )
 
     mode_label = "Unsloth FastVisionModel" if args.unsloth else "HF PEFT LoRA"

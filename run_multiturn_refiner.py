@@ -31,6 +31,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run multi-turn render-and-critique refinement on Nano Banana eval scenes")
     parser.add_argument("--adapter", required=True, help="Path to trained LoRA adapter or Hugging Face VLM model ID")
     parser.add_argument("--turns", type=int, default=3, help="Max refinement turns per scene")
+    parser.add_argument("--candidates", type=int, default=3, help="Best-of-K sampled refinement candidates on Turns 2..K")
+    parser.add_argument("--temperature", type=float, default=0.45, help="Sampling temperature on Turns 2..K")
     parser.add_argument("--samples", type=int, default=24, help="Cycles samples per turn")
     parser.add_argument("--resolution", type=int, default=384, help="Square render resolution")
     parser.add_argument("--out-dir", default="outputs/multiturn_refiner", help="Output directory")
@@ -43,12 +45,17 @@ def main() -> None:
     model, processor = _load_vlm(args.adapter)
     device = next(model.parameters()).device
 
-    def _gen(messages: list[dict[str, Any]], images: list[Image.Image]) -> str:
+    def _gen(messages: list[dict[str, Any]], images: list[Image.Image], temperature: float = 0.0) -> str:
         prompt_str = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
         inputs = processor(text=[prompt_str], images=images, return_tensors="pt")
         inputs = {k: (v.to(device) if hasattr(v, "to") else v) for k, v in inputs.items()}
+        gen_kwargs: dict[str, Any] = {"max_new_tokens": 768}
+        if temperature > 0.0:
+            gen_kwargs.update({"do_sample": True, "temperature": temperature, "top_p": 0.9})
+        else:
+            gen_kwargs["do_sample"] = False
         with torch.inference_mode():
-            out_ids = model.generate(**inputs, max_new_tokens=768, do_sample=False)
+            out_ids = model.generate(**inputs, **gen_kwargs)
         return processor.decode(out_ids[0, inputs["input_ids"].shape[1] :], skip_special_tokens=True)
 
     summary_rows: list[dict[str, Any]] = []
@@ -69,6 +76,8 @@ def main() -> None:
             generate_fn=_gen,
             out_dir=out_dir,
             max_turns=args.turns,
+            num_candidates=args.candidates,
+            refine_temperature=args.temperature,
             samples=args.samples,
             resolution=args.resolution,
             use_image_embed=not args.no_image_embed,

@@ -10,10 +10,12 @@ Tracks all turns and returns the best-scoring turn plus a `Target | Turn 1 | ...
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+import inspect
 from pathlib import Path
 import time
 from typing import Any, Callable, Optional
 
+import numpy as np
 from PIL import Image, ImageDraw
 
 from .dataset import BLENDER_SYSTEM_PROMPT
@@ -53,13 +55,57 @@ def make_side_by_side_image(target_img: Image.Image, prev_render_img: Image.Imag
     return canvas
 
 
+def compute_visual_diff_diagnostics(target_img: Image.Image, prev_render_img: Image.Image, size: int = 192) -> list[str]:
+    """Compute concrete spatial & lighting visual-diff diagnostics between target and previous render."""
+    t = np.asarray(target_img.convert("RGB").resize((size, size), Image.Resampling.BILINEAR), dtype=np.float32) / 255.0
+    r = np.asarray(prev_render_img.convert("RGB").resize((size, size), Image.Resampling.BILINEAR), dtype=np.float32) / 255.0
+    notes: list[str] = []
+
+    lum_t = float(np.mean(0.2126 * t[..., 0] + 0.7152 * t[..., 1] + 0.0722 * t[..., 2]))
+    lum_r = float(np.mean(0.2126 * r[..., 0] + 0.7152 * r[..., 1] + 0.0722 * r[..., 2]))
+    if lum_r < lum_t - 0.08:
+        notes.append(f"- EXPOSURE TOO DARK (render lum={lum_r:.2f} vs target {lum_t:.2f}): Increase `window_light_energy` or HDRI `strength`.")
+    elif lum_r > lum_t + 0.08:
+        notes.append(f"- EXPOSURE TOO BRIGHT (render lum={lum_r:.2f} vs target {lum_t:.2f}): Lower `window_light_energy` or HDRI `strength`.")
+
+    # Warmth / white-balance delta (R - B)
+    warm_t = float(np.mean(t[..., 0] - t[..., 2]))
+    warm_r = float(np.mean(r[..., 0] - r[..., 2]))
+    if warm_r < warm_t - 0.06:
+        notes.append("- COLOR TONE TOO COOL: Use warmer plaster/wood tones and warmer `window_color=(1.0, 0.94, 0.84)`.")
+    elif warm_r > warm_t + 0.06:
+        notes.append("- COLOR TONE TOO WARM: Use cooler neutral wall/floor colors and neutral daylight.")
+
+    # 3x3 spatial region mismatch (detects missing furniture, archways, wall art, or rugs in specific zones)
+    row_names = ("top", "middle", "bottom")
+    col_names = ("left", "center", "right")
+    cell = size // 3
+    region_errs: list[tuple[float, str]] = []
+    for ri in range(3):
+        for ci in range(3):
+            patch_t = t[ri * cell : (ri + 1) * cell, ci * cell : (ci + 1) * cell]
+            patch_r = r[ri * cell : (ri + 1) * cell, ci * cell : (ci + 1) * cell]
+            err = float(np.mean(np.abs(patch_t - patch_r)))
+            region_errs.append((err, f"{row_names[ri]}-{col_names[ci]}"))
+    region_errs.sort(reverse=True)
+    worst = [f"{name} (diff={err:.2f})" for err, name in region_errs[:2] if err > 0.12]
+    if worst:
+        notes.append(
+            f"- SPATIAL MISMATCH IN {', '.join(worst)}: Inspect those exact regions in LEFT (TARGET) vs RIGHT (YOUR RENDER) "
+            "and fix missing/misaligned furniture, architectural structures, wall/floor materials, or camera framing."
+        )
+    return notes
+
+
 def build_critique_prompt(
     instruction: str,
     prev_code: str,
     scene_res: BlenderSceneResult,
     rb: BlenderRewardBreakdown,
+    target_img: Optional[Image.Image] = None,
+    prev_render_img: Optional[Image.Image] = None,
 ) -> str:
-    """Build structured physics + visual self-critique feedback for Turn 2..K."""
+    """Build structured physics + spatial visual-diff self-critique feedback for Turn 2..K."""
     issues: list[str] = []
     if not scene_res.ok:
         issues.append(f"- Previous script CRASHED with error: `{scene_res.error}`. Fix the Python/`scene_lib` error first.")
@@ -82,12 +128,14 @@ def build_critique_prompt(
         if rb.camera_unoccluded_ratio < 0.85:
             issues.append(
                 f"- CAMERA FRAMING: only {rb.camera_unoccluded_ratio:.0%} of foreground props are clearly visible/unoccluded. "
-                "Reposition `sl.set_camera(location=..., target=..., lens=...)` to match Image 1's angle and framing."
+                "Reposition `sl.set_camera(location=..., target=..., lens=...)` to match the target's angle and framing."
             )
-        if rb.r_visual < 0.80:
+        if target_img is not None and prev_render_img is not None:
+            issues.extend(compute_visual_diff_diagnostics(target_img, prev_render_img))
+        if rb.r_visual < 0.85:
             issues.append(
-                f"- VISUAL MATCH (r_visual={rb.r_visual:.2f}): Compare Image 1 (TARGET) vs Image 2 (YOUR RENDER). "
-                "Refine camera angle, object proportions/positions, PBR wall/floor/furniture colors, and lighting mood to closely match Image 1."
+                f"- VISUAL MATCH (r_visual={rb.r_visual:.2f}): Make targeted improvements to camera angle/lens, "
+                "missing assets/architecture, PBR wall/floor/furniture colors, and lighting to match LEFT (TARGET) more closely."
             )
 
     diag_block = "\n".join(issues) if issues else "- Good progress! Fine-tune camera angle, colors, and proportions to match Image 1 even more closely."
@@ -141,30 +189,45 @@ def save_progression_strip(
     return out_path
 
 
+def _call_generate(
+    generate_fn: Callable[..., str],
+    messages: list[dict[str, Any]],
+    images: list[Image.Image],
+    temperature: float = 0.0,
+) -> str:
+    params = inspect.signature(generate_fn).parameters
+    if "temperature" in params:
+        return generate_fn(messages, images, temperature=temperature)
+    return generate_fn(messages, images)
+
+
 def run_multiturn_refinement(
     scene_id: str,
     spec: BlenderSceneSpec,
-    generate_fn: Callable[[list[dict[str, Any]], list[Image.Image]], str],
+    generate_fn: Callable[..., str],
     out_dir: Path,
     max_turns: int = 3,
+    num_candidates: int = 3,
+    refine_temperature: float = 0.45,
     samples: int = 24,
     resolution: int = 384,
     use_image_embed: bool = True,
     use_dinov2: bool = True,
 ) -> tuple[RefinementTurn, list[RefinementTurn]]:
-    """Run a 1..`max_turns` closed-loop render-and-critique refinement session and return `(best_turn, all_turns)`."""
+    """Run a 1..`max_turns` Best-of-K closed-loop render-and-critique refinement session and return `(best_turn, all_turns)`."""
     assert spec.target_image is not None, "Multi-turn visual refinement requires `spec.target_image`."
     out_dir.mkdir(parents=True, exist_ok=True)
     target_img = spec.target_image.convert("RGB")
 
     turns: list[RefinementTurn] = []
-    prev_code = ""
-    prev_res: Optional[BlenderSceneResult] = None
-    prev_rb: Optional[BlenderRewardBreakdown] = None
-    prev_render_img: Optional[Image.Image] = None
+    best_code = ""
+    best_res: Optional[BlenderSceneResult] = None
+    best_rb: Optional[BlenderRewardBreakdown] = None
+    best_render_img: Optional[Image.Image] = None
+    best_score = -1.0
 
     for turn_idx in range(1, max_turns + 1):
-        if turn_idx == 1 or prev_res is None or prev_rb is None:
+        if turn_idx == 1 or best_res is None or best_rb is None:
             user_text = (
                 f"Instruction: {spec.prompt}\n\n"
                 "Reconstruct the 3D Blender scene shown in the target image and instruction using `scene_lib` (`import scene_lib as sl`). "
@@ -175,58 +238,87 @@ def run_multiturn_refinement(
                 {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": user_text}]},
             ]
             images = [target_img]
+            k_cands = 1
+            temp = 0.0
         else:
-            critique_text = build_critique_prompt(spec.prompt, prev_code, prev_res, prev_rb)
-            comp_img = make_side_by_side_image(target_img, prev_render_img) if prev_render_img is not None else target_img
+            critique_text = build_critique_prompt(
+                spec.prompt,
+                best_code,
+                best_res,
+                best_rb,
+                target_img=target_img,
+                prev_render_img=best_render_img,
+            )
+            comp_img = make_side_by_side_image(target_img, best_render_img) if best_render_img is not None else target_img
             messages = [
                 {"role": "system", "content": [{"type": "text", "text": BLENDER_SYSTEM_PROMPT}]},
                 {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": critique_text}]},
             ]
             images = [comp_img]
+            k_cands = max(1, int(num_candidates))
+            temp = float(refine_temperature)
 
-        t0 = time.perf_counter()
-        raw_out = generate_fn(messages, images)
-        gen_s = time.perf_counter() - t0
-        code = _extract_python_code(raw_out)
-        (out_dir / f"{scene_id}_turn{turn_idx}.py").write_text(code, encoding="utf-8")
+        # Evaluate K candidates on Turns 2..K and pick the highest-scoring refinement (monotonic Best-of-K)
+        best_cand_turn: Optional[RefinementTurn] = None
+        best_cand_res: Optional[BlenderSceneResult] = None
+        best_cand_rb: Optional[BlenderRewardBreakdown] = None
+        best_cand_img: Optional[Image.Image] = None
 
-        render_png = out_dir / f"{scene_id}_turn{turn_idx}.png"
-        t1 = time.perf_counter()
-        scene_res = execute_headless_blender(
-            code,
-            render_out_path=render_png,
-            samples=samples,
-            resolution=resolution,
-            auto_light=False,
-            timeout_s=90.0,
-        )
-        render_s = time.perf_counter() - t1
+        for cand_idx in range(k_cands):
+            t0 = time.perf_counter()
+            raw_out = _call_generate(generate_fn, messages, images, temperature=temp)
+            gen_s = time.perf_counter() - t0
+            code = _extract_python_code(raw_out)
 
-        rb = evaluate_blender_scene_result(
-            scene_res,
-            spec=spec,
-            use_image_embed=use_image_embed,
-            use_dinov2=use_dinov2,
-        )
-        turn_rec = RefinementTurn(
-            turn=turn_idx,
-            code=code,
-            ok=scene_res.ok,
-            error=scene_res.error,
-            render_path=str(render_png) if scene_res.ok and render_png.exists() else None,
-            reward=rb.to_dict(),
-            gen_s=round(gen_s, 2),
-            render_s=round(render_s, 2),
-        )
-        turns.append(turn_rec)
+            suffix = f"_turn{turn_idx}" if k_cands == 1 else f"_turn{turn_idx}_c{cand_idx}"
+            render_png = out_dir / f"{scene_id}{suffix}.png"
+            t1 = time.perf_counter()
+            scene_res = execute_headless_blender(
+                code,
+                render_out_path=render_png,
+                samples=samples,
+                resolution=resolution,
+                auto_light=False,
+                timeout_s=90.0,
+            )
+            render_s = time.perf_counter() - t1
 
-        prev_code = code
-        prev_res = scene_res
-        prev_rb = rb
-        prev_render_img = Image.open(render_png).convert("RGB") if scene_res.ok and render_png.exists() else None
+            rb = evaluate_blender_scene_result(
+                scene_res,
+                spec=spec,
+                use_image_embed=use_image_embed,
+                use_dinov2=use_dinov2,
+            )
+            cand_rec = RefinementTurn(
+                turn=turn_idx,
+                code=code,
+                ok=scene_res.ok,
+                error=scene_res.error,
+                render_path=str(render_png) if scene_res.ok and render_png.exists() else None,
+                reward=rb.to_dict(),
+                gen_s=round(gen_s, 2),
+                render_s=round(render_s, 2),
+            )
+            if best_cand_turn is None or float(cand_rec.reward["total"]) > float(best_cand_turn.reward["total"]):
+                best_cand_turn = cand_rec
+                best_cand_res = scene_res
+                best_cand_rb = rb
+                best_cand_img = Image.open(render_png).convert("RGB") if scene_res.ok and render_png.exists() else None
+
+        assert best_cand_turn is not None and best_cand_res is not None and best_cand_rb is not None
+        (out_dir / f"{scene_id}_turn{turn_idx}.py").write_text(best_cand_turn.code, encoding="utf-8")
+        turns.append(best_cand_turn)
+
+        # Monotonic state update: only advance anchor if this turn beats best_so_far
+        if float(best_cand_rb.total) >= best_score:
+            best_score = float(best_cand_rb.total)
+            best_code = best_cand_turn.code
+            best_res = best_cand_res
+            best_rb = best_cand_rb
+            best_render_img = best_cand_img
 
         # Early stop if we already achieved near-exact photoreal match
-        if rb.total >= 0.88 and rb.r_physics >= 0.95:
+        if best_score >= 0.88 and best_rb.r_physics >= 0.95:
             break
 
     save_progression_strip(scene_id, target_img, turns, out_dir / f"{scene_id}_progression.png")

@@ -67,6 +67,7 @@ POLYHAVEN_TEXTURES: tuple[str, ...] = (
     "monastery_stone_floor",
     "clay_plaster",
     "plastered_wall",
+    "grey_plaster",
     "wood_floor",
     "wood_floor_deck",
     "american_walnut_veneer",
@@ -74,30 +75,68 @@ POLYHAVEN_TEXTURES: tuple[str, ...] = (
     "concrete_floor_02",
     "granite_tile",
     "granite_wall",
+    "marble_01",
+    "terracotta_floor_tiles",
+    "brick_4",
     "denim_fabric",
     "fabric_pattern_07",
+    "fabric_leather_01",
 )
 
 POLYHAVEN_MODELS: tuple[str, ...] = (
+    # Tables & Desks
     "WoodenTable_01",
+    "WoodenTable_02",
     "WoodenTable_03",
+    "dining_table",
+    "round_wooden_table_01",
+    "coffee_table_round_01",
     "CoffeeTable_01",
     "industrial_coffee_table",
+    "modern_coffee_table_01",
+    "metal_office_desk",
+    "ClassicNightstand_01",
+    "ClassicConsole_01",
+    "side_table_01",
+    # Seating
     "GreenChair_01",
     "ArmChair_01",
     "WoodenChair_01",
+    "dining_chair_02",
     "mid_century_lounge_chair",
+    "modern_arm_chair_01",
+    "bar_chair_round_01",
+    "metal_stool_01",
+    "painted_wooden_bench",
+    "Ottoman_01",
     "Sofa_01",
     "sofa_02",
     "sofa_03",
+    # Storage & Beds
+    "modern_wooden_cabinet",
+    "Shelf_01",
+    "GothicBed_01",
+    "vintage_day_bed",
+    # Lighting
+    "desk_lamp_arm_01",
+    "modern_ceiling_lamp_01",
+    "hanging_industrial_lamp",
+    "Chandelier_01",
+    "Lantern_01",
+    # Plants & Decor
     "brass_vase_01",
     "brass_vase_02",
     "brass_vase_03",
     "ceramic_vase_01",
     "calathea_orbifolia_01",
+    "anthurium_botany_01",
+    "fern_02",
+    "potted_plant_01",
+    "potted_plant_02",
+    "potted_plant_04",
+    "planter_box_01",
     "hanging_picture_frame_01",
-    "modern_wooden_cabinet",
-    "Shelf_01",
+    "book_encyclopedia_set_01",
 )
 
 # Semantic keyword -> verified CC0 Poly Haven model ID
@@ -105,23 +144,48 @@ ASSET_CATALOG: dict[str, str] = {
     "dining_table": "WoodenTable_01",
     "wooden_table": "WoodenTable_01",
     "table": "WoodenTable_01",
+    "round_table": "round_wooden_table_01",
+    "bistro_table": "coffee_table_round_01",
     "coffee_table": "CoffeeTable_01",
+    "modern_coffee_table": "modern_coffee_table_01",
+    "desk": "metal_office_desk",
+    "office_desk": "metal_office_desk",
+    "nightstand": "ClassicNightstand_01",
+    "side_table": "side_table_01",
+    "console": "ClassicConsole_01",
     "dining_chair": "GreenChair_01",
     "upholstered_chair": "GreenChair_01",
     "chair": "GreenChair_01",
+    "cafe_chair": "dining_chair_02",
     "armchair": "ArmChair_01",
     "lounge_chair": "mid_century_lounge_chair",
+    "modern_chair": "modern_arm_chair_01",
     "wooden_chair": "WoodenChair_01",
+    "barstool": "bar_chair_round_01",
+    "stool": "metal_stool_01",
+    "bench": "painted_wooden_bench",
+    "ottoman": "Ottoman_01",
     "sofa": "sofa_02",
     "couch": "sofa_02",
     "modern_sofa": "sofa_02",
+    "leather_sofa": "sofa_03",
+    "bed": "vintage_day_bed",
     "brass_vase": "brass_vase_03",
     "vase": "brass_vase_03",
     "ceramic_vase": "ceramic_vase_01",
-    "plant": "calathea_orbifolia_01",
-    "potted_plant": "calathea_orbifolia_01",
+    "plant": "potted_plant_01",
+    "potted_plant": "potted_plant_01",
+    "fern": "fern_02",
+    "planter": "planter_box_01",
     "cabinet": "modern_wooden_cabinet",
     "shelf": "Shelf_01",
+    "bookshelf": "Shelf_01",
+    "books": "book_encyclopedia_set_01",
+    "desk_lamp": "desk_lamp_arm_01",
+    "pendant_lamp": "hanging_industrial_lamp",
+    "ceiling_lamp": "modern_ceiling_lamp_01",
+    "chandelier": "Chandelier_01",
+    "lantern": "Lantern_01",
     "picture_frame": "hanging_picture_frame_01",
 }
 
@@ -545,29 +609,23 @@ def add_room(
     add_box("RoomWallBack", xy=(0.0, back_y), size=(width, thick, height), z_base=0.0, mat=wm)
     add_box("RoomBaseboardBack", xy=(0.0, back_y - 0.5 * thick - 0.015), size=(width - 0.04, 0.03, 0.11), z_base=0.0, mat=tm)
 
-    # Left wall (solid) + baseboard
+    # Side walls: support window opening on "right", "left", or "none"
     side_cy = back_y - 0.5 * depth
-    add_box("RoomWallLeft", xy=(-half_w, side_cy), size=(thick, depth, height), z_base=0.0, mat=wm)
-    add_box("RoomBaseboardLeft", xy=(-half_w + 0.5 * thick + 0.015, side_cy), size=(0.03, depth - 0.04, 0.11), z_base=0.0, mat=tm)
 
-    # Right wall: either solid or with real recessed window opening + directional area portal light
-    if window_side == "right":
-        # Lower sill + upper header + front/back piers around a wide floor-to-ceiling architectural window
-        add_box("RoomWallRightSill", xy=(half_w, side_cy), size=(thick, depth, 0.55), z_base=0.0, mat=wm)
-        add_box("RoomWallRightHeader", xy=(half_w, side_cy), size=(thick, depth, 0.45), z_base=height - 0.45, mat=wm)
-        add_box("RoomWallRightBackPier", xy=(half_w, back_y - 0.55), size=(thick, 1.1, height - 1.0), z_base=0.55, mat=wm)
-        add_box("RoomWallRightFrontPier", xy=(half_w, back_y - depth + 0.55), size=(thick, 1.1, height - 1.0), z_base=0.55, mat=wm)
+    def _build_window_wall(side_tag: str, wall_x: float, light_x_offset: float, rot_y_deg: float) -> None:
+        add_box(f"RoomWall{side_tag}Sill", xy=(wall_x, side_cy), size=(thick, depth, 0.55), z_base=0.0, mat=wm)
+        add_box(f"RoomWall{side_tag}Header", xy=(wall_x, side_cy), size=(thick, depth, 0.45), z_base=height - 0.45, mat=wm)
+        add_box(f"RoomWall{side_tag}BackPier", xy=(wall_x, back_y - 0.55), size=(thick, 1.1, height - 1.0), z_base=0.55, mat=wm)
+        add_box(f"RoomWall{side_tag}FrontPier", xy=(wall_x, back_y - depth + 0.55), size=(thick, 1.1, height - 1.0), z_base=0.55, mat=wm)
 
-        # Dark architectural aluminum window frame + central mullion around the opening
         frame_m = pbr_mat("WindowFrameMat", color=(0.12, 0.12, 0.13), metallic=0.75, roughness=0.35)
         win_span = max(0.8, depth - 2.2)
         win_h = max(0.8, height - 1.0)
-        add_box("RoomWindowFrameBottom", xy=(half_w, side_cy), size=(thick + 0.02, win_span, 0.05), z_base=0.55, mat=frame_m)
-        add_box("RoomWindowFrameTop", xy=(half_w, side_cy), size=(thick + 0.02, win_span, 0.05), z_base=height - 0.50, mat=frame_m)
-        add_box("RoomWindowMullion", xy=(half_w, side_cy), size=(thick + 0.01, 0.04, win_h), z_base=0.55, mat=frame_m)
+        add_box(f"RoomWindowFrameBottom{side_tag}", xy=(wall_x, side_cy), size=(thick + 0.02, win_span, 0.05), z_base=0.55, mat=frame_m)
+        add_box(f"RoomWindowFrameTop{side_tag}", xy=(wall_x, side_cy), size=(thick + 0.02, win_span, 0.05), z_base=height - 0.50, mat=frame_m)
+        add_box(f"RoomWindowMullion{side_tag}", xy=(wall_x, side_cy), size=(thick + 0.01, 0.04, win_h), z_base=0.55, mat=frame_m)
 
-        # Large soft daylight area portal just inside the window opening
-        ld = bpy.data.lights.new("WindowDaylight", type="AREA")
+        ld = bpy.data.lights.new(f"WindowDaylight{side_tag}", type="AREA")
         ld.shape = "RECTANGLE"
         ld.size = max(1.6, depth - 2.4)
         ld.size_y = max(1.6, height - 1.1)
@@ -575,12 +633,24 @@ def add_room(
         ld.color = window_color
         if hasattr(ld, "spread"):
             ld.spread = math.radians(85.0)
-        lo = bpy.data.objects.new("WindowDaylight", ld)
+        lo = bpy.data.objects.new(f"WindowDaylight{side_tag}", ld)
         bpy.context.scene.collection.objects.link(lo)
-        lo.location = (half_w - 0.15, side_cy + 0.15, 0.55 + 0.5 * (height - 1.0))
-        lo.rotation_euler = (0.0, math.radians(82.0), 0.0)
-    else:
+        lo.location = (wall_x + light_x_offset, side_cy + 0.15, 0.55 + 0.5 * (height - 1.0))
+        lo.rotation_euler = (0.0, math.radians(rot_y_deg), 0.0)
+
+    if window_side == "left":
+        _build_window_wall("Left", -half_w, 0.15, -82.0)
         add_box("RoomWallRight", xy=(half_w, side_cy), size=(thick, depth, height), z_base=0.0, mat=wm)
+        add_box("RoomBaseboardRight", xy=(half_w - 0.5 * thick - 0.015, side_cy), size=(0.03, depth - 0.04, 0.11), z_base=0.0, mat=tm)
+    elif window_side == "right":
+        add_box("RoomWallLeft", xy=(-half_w, side_cy), size=(thick, depth, height), z_base=0.0, mat=wm)
+        add_box("RoomBaseboardLeft", xy=(-half_w + 0.5 * thick + 0.015, side_cy), size=(0.03, depth - 0.04, 0.11), z_base=0.0, mat=tm)
+        _build_window_wall("Right", half_w, -0.15, 82.0)
+    else:
+        add_box("RoomWallLeft", xy=(-half_w, side_cy), size=(thick, depth, height), z_base=0.0, mat=wm)
+        add_box("RoomBaseboardLeft", xy=(-half_w + 0.5 * thick + 0.015, side_cy), size=(0.03, depth - 0.04, 0.11), z_base=0.0, mat=tm)
+        add_box("RoomWallRight", xy=(half_w, side_cy), size=(thick, depth, height), z_base=0.0, mat=wm)
+        add_box("RoomBaseboardRight", xy=(half_w - 0.5 * thick - 0.015, side_cy), size=(0.03, depth - 0.04, 0.11), z_base=0.0, mat=tm)
 
     # Optional gallery ceiling spotlights
     if ceiling_spots > 0:
@@ -848,16 +918,106 @@ def bounds(obj: Any) -> dict[str, float]:
     }
 
 
-def add_rug(
-    name: str = "RoomRug",
-    xy: tuple[float, float] = (0.0, 0.0),
-    size: tuple[float, float] = (2.6, 1.8),
-    thickness: float = 0.014,
+def add_pendant_lamp(
+    name: str = "PendantLamp",
+    xy: tuple[float, float] = (0.0, 0.25),
+    ceiling_z: float = 3.1,
+    drop: float = 0.95,
+    metal_mat: Any = None,
+    shade_mat: Any = None,
+    bulb_energy: float = 40.0,
+) -> None:
+    """Build a ceiling-mounted pendant lamp (canopy + cord + metallic dome shade + warm point bulb)."""
+    import bpy
+
+    mm = metal_mat or pbr_mat(f"{name}_MetalMat", color=(0.12, 0.12, 0.13), metallic=0.88, roughness=0.28)
+    sm = shade_mat or pbr_mat(f"{name}_ShadeMat", color=(0.94, 0.78, 0.36), metallic=0.92, roughness=0.20)
+    z_shade = max(1.6, ceiling_z - drop)
+    cord_h = max(0.15, ceiling_z - (z_shade + 0.22))
+    add_cyl(f"{name}_Canopy", xy=xy, radius=0.07, height=0.03, z_base=ceiling_z - 0.03, mat=mm)
+    add_cyl(f"{name}_Cord", xy=xy, radius=0.008, height=cord_h, z_base=z_shade + 0.22, mat=mm)
+    add_cyl(f"{name}_Shade", xy=xy, radius=0.19, height=0.22, z_base=z_shade, mat=mm, bevel=0.015)
+    add_cyl(f"{name}_Trim", xy=xy, radius=0.16, height=0.03, z_base=z_shade - 0.01, mat=sm)
+    if bulb_energy > 0:
+        bd = bpy.data.lights.new(f"{name}_Bulb", type="POINT")
+        bd.energy = bulb_energy
+        bd.color = (1.0, 0.90, 0.74)
+        bd.shadow_soft_size = 0.12
+        bo = bpy.data.objects.new(f"{name}_Bulb", bd)
+        bpy.context.scene.collection.objects.link(bo)
+        bo.location = (xy[0], xy[1], z_shade - 0.04)
+
+
+def add_colonnade(
+    name: str = "Colonnade",
+    xy: tuple[float, float] = (0.0, 1.2),
+    count: int = 3,
+    span: float = 1.9,
+    pillar_h: float = 2.55,
+    pillar_r: float = 0.22,
+    lintel_h: float = 0.44,
     mat: Any = None,
-):
-    """Add a low-profile beveled area rug resting flush on `Z=0`."""
-    rm = mat or pbr_mat(f"{name}_Mat", color=(0.76, 0.72, 0.65), roughness=0.88, polyhaven_tex="fabric_pattern_07", uv_scale=2.5, tint_strength=0.45)
-    return add_box(name=name, xy=xy, size=(size[0], size[1], thickness), z_base=0.0, mat=rm, bevel=0.004)
+) -> None:
+    """Build a multi-bay classical stone colonnade with grounded columns, capitals, and continuous entablature."""
+    total_w = count * span
+    x0 = xy[0] - 0.5 * total_w
+    base_h = 0.14
+    cap_h = 0.12
+    shaft_h = max(0.5, pillar_h - base_h - cap_h)
+    for i in range(count + 1):
+        px = x0 + i * span
+        add_box(f"{name}_Base{i}", xy=(px, xy[1]), size=(pillar_r * 2.5, pillar_r * 2.5, base_h), z_base=0.0, mat=mat, bevel=0.012)
+        add_cyl(f"{name}_Pillar{i}", xy=(px, xy[1]), radius=pillar_r, height=shaft_h, z_base=base_h, mat=mat, bevel=0.008)
+        add_box(f"{name}_Cap{i}", xy=(px, xy[1]), size=(pillar_r * 2.6, pillar_r * 2.6, cap_h), z_base=base_h + shaft_h, mat=mat, bevel=0.012)
+    add_box(
+        f"{name}_Entablature",
+        xy=xy,
+        size=(total_w + pillar_r * 2.8, pillar_r * 2.6, lintel_h),
+        z_base=pillar_h,
+        mat=mat,
+        bevel=0.016,
+    )
+
+
+def add_bed(
+    name: str = "PlatformBed",
+    xy: tuple[float, float] = (0.0, 0.95),
+    size: tuple[float, float, float] = (1.75, 2.05, 0.50),
+    wood_mat: Any = None,
+    linen_mat: Any = None,
+    pillow_mat: Any = None,
+) -> None:
+    """Build a grounded minimalist wooden platform bed with headboard, crisp linen mattress, and two pillows."""
+    w, d, h = size
+    wm = wood_mat or pbr_mat(f"{name}_WoodMat", color=(0.64, 0.48, 0.30), roughness=0.42, polyhaven_tex="wood_floor", uv_scale=1.5, tint_strength=0.35)
+    lm = linen_mat or pbr_mat(f"{name}_LinenMat", color=(0.94, 0.93, 0.90), roughness=0.82, polyhaven_tex="fabric_pattern_07", uv_scale=3.0, tint_strength=0.55)
+    pm = pillow_mat or pbr_mat(f"{name}_PillowMat", color=(0.96, 0.95, 0.93), roughness=0.84)
+    base_h = 0.24
+    matt_h = max(0.18, h - base_h)
+    add_box(f"{name}_Frame", xy=xy, size=(w, d, base_h), z_base=0.0, mat=wm, bevel=0.015)
+    add_box(f"{name}_Headboard", xy=(xy[0], xy[1] + 0.5 * d - 0.04), size=(w + 0.04, 0.08, 1.05), z_base=0.0, mat=wm, bevel=0.015)
+    add_box(f"{name}_Mattress", xy=(xy[0], xy[1] - 0.03), size=(w - 0.08, d - 0.12, matt_h), z_base=base_h, mat=lm, bevel=0.03)
+    for tag, sx in (("L", -0.36), ("R", 0.36)):
+        add_box(f"{name}_Pillow{tag}", xy=(xy[0] + sx, xy[1] + 0.5 * d - 0.32), size=(0.58, 0.36, 0.14), z_base=base_h + matt_h, mat=pm, bevel=0.04)
+
+
+def add_kitchen_island(
+    name: str = "KitchenIsland",
+    xy: tuple[float, float] = (0.0, 0.25),
+    size: tuple[float, float, float] = (2.25, 0.95, 0.92),
+    counter_mat: Any = None,
+    base_mat: Any = None,
+) -> float:
+    """Build a grounded modern waterfall marble kitchen island and return counter top `z_top`."""
+    w, d, h = size
+    cm = counter_mat or pbr_mat(f"{name}_MarbleMat", color=(0.93, 0.92, 0.90), roughness=0.18, polyhaven_tex="marble_01", uv_scale=1.2, tint_strength=0.25)
+    bm = base_mat or pbr_mat(f"{name}_BaseMat", color=(0.76, 0.60, 0.40), roughness=0.45, polyhaven_tex="wood_floor", uv_scale=1.6, tint_strength=0.35)
+    top_t = 0.06
+    add_box(f"{name}_Cabinet", xy=xy, size=(w - 0.12, d - 0.16, h - top_t), z_base=0.0, mat=bm, bevel=0.008)
+    add_box(f"{name}_Countertop", xy=xy, size=(w, d, top_t), z_base=h - top_t, mat=cm, bevel=0.010)
+    for tag, sgn in (("L", -1.0), ("R", 1.0)):
+        add_box(f"{name}_Waterfall{tag}", xy=(xy[0] + sgn * (0.5 * w - 0.03), xy[1]), size=(0.06, d, h - top_t), z_base=0.0, mat=cm, bevel=0.008)
+    return h
 
 
 def add_wall_art(

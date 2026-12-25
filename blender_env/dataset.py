@@ -28,16 +28,17 @@ Available `scene_lib` (`sl`) API:
   - `sl.set_camera(location=(x, y, z), target=(tx, ty, tz), lens=40, dof_fstop=5.6)`
 - PBR Materials:
   - `sl.pbr_mat(name, color=(r, g, b), metallic=0.0, roughness=0.45, polyhaven_tex=None, uv_scale=1.0, tint_strength=0.35)`
-  - Textures: "patterned_slate_tiles", "monastery_stone_floor", "plastered_wall", "clay_plaster", "wood_floor", "concrete_floor_02", "granite_tile"
+  - Textures: "patterned_slate_tiles", "monastery_stone_floor", "plastered_wall", "grey_plaster", "clay_plaster", "wood_floor", "wood_floor_deck", "concrete_floor_02", "granite_tile", "marble_01", "terracotta_floor_tiles", "brick_4", "fabric_pattern_07", "fabric_leather_01"
 - Enclosed Rooms, Sculpted CC0 Poly Haven 3D Assets & Grounded Geometry:
-  - `sl.add_room(width=6.2, depth=5.6, height=3.1, floor_mat=..., wall_mat=..., window_side="right", window_light_energy=280.0, ceiling_spots=0)`
+  - `sl.add_room(width=6.2, depth=5.6, height=3.1, floor_mat=..., wall_mat=..., window_side="right"|"left"|"none", window_light_energy=280.0, ceiling_spots=0)`
   - `obj = sl.place_asset(asset_id, name=..., xy=(x, y), z_base=0.0, target_height=..., rot_z_deg=0.0, tint_color=None, tint_strength=0.75)`
-    (Models: "WoodenTable_01", "CoffeeTable_01", "GreenChair_01", "ArmChair_01", "sofa_02", "sofa_03", "brass_vase_03", "ceramic_vase_01", "calathea_orbifolia_01")
+    (Models: "WoodenTable_01", "round_wooden_table_01", "CoffeeTable_01", "industrial_coffee_table", "metal_office_desk", "ClassicNightstand_01", "GreenChair_01", "dining_chair_02", "ArmChair_01", "bar_chair_round_01", "painted_wooden_bench", "sofa_02", "sofa_03", "Shelf_01", "modern_wooden_cabinet", "desk_lamp_arm_01", "brass_vase_03", "ceramic_vase_01", "potted_plant_01", "potted_plant_02", "calathea_orbifolia_01", "fern_02", "planter_box_01", "Lantern_01")
   - `obj = sl.generate_asset(prompt, name=..., xy=(x, y), z_base=0.0, target_height=..., fallback_asset=...)` (Mode B: Hunyuan3D-2 bespoke hero mesh with Poly Haven fallback)
   - `b = sl.bounds(obj)` -> exact world AABB (`b["min_x"]`, `b["max_x"]`, `b["max_z"]`) for collision-free chair & tabletop placement!
-  - `sl.add_rug(name, xy=(x, y), size=(w, d))` · `sl.add_floor(...)` · `sl.add_box(...)` · `sl.add_cyl(..., bevel=0.01)` · `sl.add_sphere(...)`
-  - `sl.add_floor_lamp(name, xy=(x, y), height=1.8, metal_mat=..., shade_mat=..., bulb_energy=50.0)`
-  - `sl.add_arch(name, xy=(x, y), span=2.0, pillar_h=2.5, pillar_r=0.25, lintel_h=0.45, mat=...)`
+  - `sl.add_rug(name, xy=(x, y), size=(w, d))` · `sl.add_wall_art(name, xy=(x, y), width=1.1, height=0.85, z_center=1.65)` · `sl.add_floor(...)` · `sl.add_box(...)` · `sl.add_cyl(..., bevel=0.01)` · `sl.add_sphere(...)`
+  - `sl.add_floor_lamp(...)` · `sl.add_pendant_lamp(name, xy=(x, y), ceiling_z=3.1, drop=0.95)`
+  - `sl.add_arch(...)` · `sl.add_colonnade(name, xy=(x, y), count=3, span=1.9, pillar_h=2.55, mat=...)`
+  - `sl.add_bed(name, xy=(x, y), size=(1.75, 2.05, 0.50))` · `sl.add_kitchen_island(name, xy=(x, y), size=(2.25, 0.95, 0.92))`
 
 Rules:
 1. Output ONLY one executable Python block fenced with ```python ... ``` starting with `import scene_lib as sl`.
@@ -314,13 +315,14 @@ def generate_procedural_blender_scenes(num_variations: int = 24, seed: int = 42)
     ]
 
     for idx in range(num_variations):
-        template = idx % 4
+        template = idx % 8
         fl_name, fl_rgb, fl_rough, fl_tex, fl_tint = rng.choice(indoor_floors)
         wl_name, wl_rgb, wl_tex = rng.choice(wall_tints)
         win_e = round(rng.uniform(220.0, 320.0), 1)
-        cam_x = round(rng.uniform(1.8, 2.6), 2)
+        win_side = "left" if (idx % 3 == 1) else "right"
+        cam_x = round(rng.uniform(1.7, 2.5), 2)
         cam_y = round(rng.uniform(-3.6, -2.9), 2)
-        cam_z = round(rng.uniform(1.30, 1.70), 2)
+        cam_z = round(rng.uniform(1.30, 1.68), 2)
 
         if template == 0:
             # Enclosed photorealistic dining room with sculpted Poly Haven table, tinted chairs, and vase
@@ -414,7 +416,7 @@ sl.add_sphere("MonumentOrb", xy=(0.0, -0.55), radius={orb_r}, z_base={plinth_h},
                 f"and a dark granite cylindrical plinth topped by a {ob_name} sphere."
             )
             keywords = ["floor", "pillar", "lintel", "plinth", "orb"]
-        else:
+        elif template == 3:
             # Enclosed photorealistic living lounge with sculpted Poly Haven sofa, coffee table, and lit floor lamp
             sf_name, sf_rgb, _, _, _ = rng.choice(fabrics)
             lp_name, lp_rgb, lp_met, lp_rough, _ = rng.choice(metals)
@@ -431,7 +433,7 @@ m_wall = sl.pbr_mat("WallMat", color={wl_rgb}, roughness=0.80, polyhaven_tex="{w
 m_lamp = sl.pbr_mat("LampMetalMat", color={lp_rgb}, metallic={lp_met}, roughness={lp_rough})
 m_shade = sl.pbr_mat("ShadeMat", color=(0.97, 0.92, 0.80), roughness=0.68, emission_strength=0.45)
 
-sl.add_room(width=5.8, depth=5.4, height=3.1, floor_mat=m_floor, wall_mat=m_wall, window_side="right", window_light_energy={win_e})
+sl.add_room(width=5.8, depth=5.4, height=3.1, floor_mat=m_floor, wall_mat=m_wall, window_side="{win_side}", window_light_energy={win_e})
 {add_rug_line}
 sl.place_asset("{sofa_id}", name="LoungeSofa", xy=(-0.10, 1.25), z_base=0.0, target_height=0.86, tint_color={sf_rgb}, tint_strength=0.82)
 sl.place_asset("{table_id}", name="CoffeeTable", xy=(-0.15, -0.15), z_base=0.0, target_height=0.42)
@@ -442,6 +444,117 @@ sl.add_floor_lamp("FloorLamp", xy=(1.55, 1.25), height=1.78, metal_mat=m_lamp, s
                 f"sculpted {sf_name} sofa, wooden coffee table, and a {lp_name} standing floor lamp."
             )
             keywords = ["floor", "sofa", "table", "lamp"]
+        elif template == 4:
+            # Sunlit Scandinavian bedroom with platform bed, nightstands, area rug, and wall art
+            script = f"""import scene_lib as sl
+
+sl.set_hdri("brown_photostudio_02", strength=0.35, sun_energy=0.0)
+sl.set_camera(location=({cam_x - 0.1:.2f}, {cam_y - 0.2:.2f}, {cam_z - 0.1:.2f}), target=(0.0, 0.65, 0.72), lens=36, dof_fstop=4.5)
+
+m_floor = sl.pbr_mat("OakFloorMat", color=(0.64, 0.48, 0.30), roughness=0.40, polyhaven_tex="wood_floor", uv_scale=0.95, tint_strength=0.25)
+m_wall = sl.pbr_mat("WallMat", color={wl_rgb}, roughness=0.82, polyhaven_tex="{wl_tex}", uv_scale=0.8, tint_strength=0.35)
+
+sl.add_room(width=5.8, depth=5.6, height=3.0, floor_mat=m_floor, wall_mat=m_wall, window_side="left", window_light_energy={win_e})
+sl.add_rug("BedroomRug", xy=(0.0, 0.40), size=(3.0, 2.2))
+sl.add_bed("PlatformBed", xy=(0.0, 0.95), size=(1.75, 2.05, 0.50))
+sl.place_asset("ClassicNightstand_01", name="NightstandLeft", xy=(-1.32, 1.65), z_base=0.0, target_height=0.58)
+sl.place_asset("ClassicNightstand_01", name="NightstandRight", xy=(1.32, 1.65), z_base=0.0, target_height=0.58)
+sl.add_wall_art("BedArt", xy=(0.0, 2.25), width=1.05, height=0.75, z_center=1.75)
+"""
+            instruction = (
+                f"Create a sunlit minimalist Scandinavian bedroom with oak hardwood floor, {wl_name} walls, "
+                "wooden platform bed with crisp white bedding, flanking nightstands, area rug, and framed wall art."
+            )
+            keywords = ["floor", "bed", "nightstand", "rug"]
+        elif template == 5:
+            # Modern sunlit home office with desk, chair, bookshelf, desk lamp, and potted plant
+            plant_id = rng.choice(("potted_plant_01", "potted_plant_02", "calathea_orbifolia_01"))
+            script = f"""import scene_lib as sl
+
+sl.set_hdri("studio_small_09", strength=0.35, sun_energy=0.0)
+sl.set_camera(location=({cam_x - 0.1:.2f}, {cam_y}, {cam_z}), target=(0.0, 0.55, 0.85), lens=38, dof_fstop=5.0)
+
+m_floor = sl.pbr_mat("FloorMat", color=(0.56, 0.38, 0.22), roughness=0.40, polyhaven_tex="wood_floor", uv_scale=0.95, tint_strength=0.25)
+m_wall = sl.pbr_mat("WallMat", color=(0.86, 0.87, 0.88), roughness=0.80, polyhaven_tex="grey_plaster", uv_scale=0.8, tint_strength=0.30)
+
+sl.add_room(width=5.8, depth=5.4, height=3.1, floor_mat=m_floor, wall_mat=m_wall, window_side="{win_side}", window_light_energy={win_e})
+desk = sl.place_asset("metal_office_desk", name="OfficeDesk", xy=(0.0, 0.05), z_base=0.0, target_height=0.75)
+db = sl.bounds(desk)
+sl.place_asset("GreenChair_01", name="OfficeChair", xy=(0.0, db["min_y"] - 0.55), z_base=0.0, target_height=0.84, rot_z_deg=0, tint_color=(0.18, 0.22, 0.28), tint_strength=0.80)
+sl.place_asset("desk_lamp_arm_01", name="DeskLamp", xy=(db["max_x"] - 0.20, 0.05), z_base=db["max_z"], target_height=0.45)
+sl.place_asset("Shelf_01", name="Bookshelf", xy=(-1.75, 1.55), z_base=0.0, target_height=1.95)
+sl.place_asset("{plant_id}", name="CornerPlant", xy=(1.75, 1.45), z_base=0.0, target_height=1.15)
+"""
+            instruction = (
+                "Create a sunlit modern home office with hardwood floor, light gray walls, office desk, chair, "
+                "desk lamp, tall bookshelf against the back wall, and a potted plant in the corner."
+            )
+            keywords = ["floor", "desk", "chair", "shelf", "plant"]
+        elif template == 6:
+            # Minimalist modern kitchen island with barstools and pendant lamps
+            script = f"""import scene_lib as sl
+
+sl.set_hdri("studio_small_09", strength=0.35, sun_energy=0.0)
+sl.set_camera(location=({cam_x}, {cam_y - 0.1:.2f}, {cam_z}), target=(0.0, 0.35, 0.92), lens=38, dof_fstop=5.6)
+
+m_floor = sl.pbr_mat("FloorMat", color={fl_rgb}, roughness={fl_rough}, polyhaven_tex="{fl_tex}", uv_scale=0.9, tint_strength={fl_tint})
+m_wall = sl.pbr_mat("WallMat", color={wl_rgb}, roughness=0.80, polyhaven_tex="{wl_tex}", uv_scale=0.8, tint_strength=0.35)
+m_cab = sl.pbr_mat("CabinetMat", color=(0.74, 0.58, 0.38), roughness=0.42, polyhaven_tex="wood_floor", uv_scale=1.5, tint_strength=0.30)
+
+sl.add_room(width=6.6, depth=5.8, height=3.1, floor_mat=m_floor, wall_mat=m_wall, window_side="right", window_light_energy={win_e})
+sl.add_box("BackCabinets", xy=(0.0, 1.95), size=(4.2, 0.62, 0.90), z_base=0.0, mat=m_cab, bevel=0.008)
+sl.add_kitchen_island("MarbleIsland", xy=(0.0, 0.25), size=(2.35, 0.95, 0.92))
+for i, sx in enumerate((-0.72, 0.0, 0.72)):
+    sl.place_asset("bar_chair_round_01", name=f"Barstool_{{i}}", xy=(sx, -0.58), z_base=0.0, target_height=0.68)
+sl.add_pendant_lamp("PendantLeft", xy=(-0.58, 0.25), ceiling_z=3.1, drop=0.95)
+sl.add_pendant_lamp("PendantRight", xy=(0.58, 0.25), ceiling_z=3.1, drop=0.95)
+"""
+            instruction = (
+                "Create a minimalist modern kitchen with a white marble waterfall island, three barstools lined up "
+                "in front, two hanging black-and-brass pendant lamps above the island, and oak back cabinets."
+            )
+            keywords = ["floor", "island", "barstool", "pendant"]
+        else:
+            # Sunlit Mediterranean stone colonnade or industrial brick loft studio
+            if idx % 2 == 0:
+                script = f"""import scene_lib as sl
+
+sl.set_hdri("kloofendal_48d_partly_cloudy_puresky", strength=1.15, rotation_z_deg=40, sun_energy=5.5, sun_rot_deg=(46, 12, 38))
+sl.set_camera(location=({cam_x + 0.6:.2f}, {cam_y - 1.1:.2f}, {cam_z + 0.1:.2f}), target=(0.0, 0.75, 1.35), lens=38, dof_fstop=5.6)
+
+m_tile = sl.pbr_mat("TerracottaFloorMat", color=(0.74, 0.44, 0.28), roughness=0.62, polyhaven_tex="terracotta_floor_tiles", uv_scale=0.85, tint_strength=0.35)
+m_sand = sl.pbr_mat("SandstoneMat", color=(0.86, 0.78, 0.65), roughness=0.74, polyhaven_tex="clay_plaster", uv_scale=0.85, tint_strength=0.35)
+
+sl.add_floor("ColonnadePlaza", size=(16.0, 16.0), mat=m_tile)
+sl.add_colonnade("StoneColonnade", xy=(0.0, 1.25), count=3, span=1.95, pillar_h=2.55, pillar_r=0.22, lintel_h=0.44, mat=m_sand)
+sl.place_asset("potted_plant_01", name="PlanterLeft", xy=(-1.95, -0.35), z_base=0.0, target_height=1.05)
+sl.place_asset("potted_plant_02", name="PlanterRight", xy=(1.95, -0.35), z_base=0.0, target_height=1.05)
+"""
+                instruction = (
+                    "Build a sunlit Mediterranean stone courtyard colonnade with three sandstone arch bays, "
+                    "terracotta tile floor, and flanking potted Mediterranean plants under clear blue sky."
+                )
+                keywords = ["floor", "colonnade", "pillar", "plant"]
+            else:
+                script = f"""import scene_lib as sl
+
+sl.set_hdri("photo_studio_loft_hall", strength=0.35, sun_energy=0.0)
+sl.set_camera(location=({cam_x - 0.1:.2f}, {cam_y}, {cam_z}), target=(0.0, 0.60, 0.85), lens=36, dof_fstop=4.5)
+
+m_floor = sl.pbr_mat("LoftConcreteMat", color=(0.20, 0.21, 0.23), roughness=0.32, polyhaven_tex="concrete_floor_02", uv_scale=0.85, tint_strength=0.45)
+m_brick = sl.pbr_mat("BrickWallMat", color=(0.56, 0.26, 0.18), roughness=0.78, polyhaven_tex="brick_4", uv_scale=0.75, tint_strength=0.40)
+
+sl.add_room(width=6.4, depth=5.8, height=3.3, floor_mat=m_floor, wall_mat=m_brick, window_side="left", window_light_energy={win_e})
+sl.place_asset("sofa_03", name="LeatherSofa", xy=(0.0, 1.30), z_base=0.0, target_height=0.86, tint_color=(0.48, 0.24, 0.12), tint_strength=0.78)
+sl.place_asset("industrial_coffee_table", name="IndustrialTable", xy=(0.0, -0.15), z_base=0.0, target_height=0.44)
+sl.add_wall_art("LoftCanvasArt", xy=(0.0, 2.35), width=1.35, height=0.95, z_center=1.78)
+sl.place_asset("potted_plant_01", name="LoftPlant", xy=(1.85, 1.65), z_base=0.0, target_height=1.25)
+"""
+                instruction = (
+                    "Create an industrial artist loft studio with exposed red brick walls, dark polished concrete floor, "
+                    "cognac leather sofa, industrial coffee table, large framed wall art, and a tall left window."
+                )
+                keywords = ["floor", "sofa", "table", "art"]
 
         generated.append(
             {
@@ -455,8 +568,9 @@ sl.add_floor_lamp("FloorLamp", xy=(1.55, 1.25), height=1.78, metal_mat=m_lamp, s
 
 
 def _perturb_script_for_multiturn(script: str, mode: int) -> str:
-    """Create a realistic imperfect Turn-1 script (bad camera, wrong tint, or chair/table overlap) for multi-turn RL."""
-    if mode == 0:
+    """Create a realistic imperfect Turn-1 script (bad camera, wrong tint, collision, dark lighting, or missing prop)."""
+    m = mode % 6
+    if m == 0:
         # Camera zoomed way out (mimicking Phase 2 zoom-out failure)
         return re.sub(
             r"location=\([^)]+\)",
@@ -464,19 +578,26 @@ def _perturb_script_for_multiturn(script: str, mode: int) -> str:
             script,
             count=1,
         )
-    if mode == 1:
+    if m == 1:
         # Wrong color tint on furniture
-        return re.sub(
-            r"tint_color=\([^)]+\)",
-            "tint_color=(0.75, 0.15, 0.15)",
-            script,
-            count=1,
-        )
-    if mode == 2:
+        if "tint_color=" in script:
+            return re.sub(r"tint_color=\([^)]+\)", "tint_color=(0.75, 0.15, 0.15)", script, count=1)
+        return re.sub(r"color=\([^)]+\)", "color=(0.20, 0.22, 0.25)", script, count=1)
+    if m == 2:
         # Chair overlapping table (drops sl.bounds spacing)
         if 'tb["min_x"] - 0.38' in script:
             return script.replace('tb["min_x"] - 0.38', "-0.45").replace('tb["max_x"] + 0.38', "0.45")
         return re.sub(r"z_base=0\.0", "z_base=0.35", script, count=1)
+    if m == 3:
+        # Too-dark interior / dim window energy
+        if "window_light_energy=" in script:
+            return re.sub(r"window_light_energy=[0-9.]+", "window_light_energy=40.0", script, count=1)
+        return re.sub(r"sun_energy=[0-9.]+", "sun_energy=0.6", script, count=1)
+    if m == 4:
+        # Missing middle architectural/hero line (e.g. arch, bed, island, or sofa)
+        lines = [ln for ln in script.strip().splitlines() if ln.strip()]
+        if len(lines) > 6:
+            return "\n".join(lines[:-2] + [lines[-1]]) + "\n"
     # Missing last prop line
     lines = [ln for ln in script.strip().splitlines() if ln.strip()]
     return "\n".join(lines[:-1]) + "\n"
@@ -519,7 +640,14 @@ def _build_multiturn_rl_record(
         target_image=tgt_img,
     )
     prev_rb = evaluate_blender_scene_result(prev_res, spec=spec, render_image=prev_img, use_image_embed=False, use_dinov2=False)
-    critique_text = build_critique_prompt(base_rec["scene_prompt"], perturbed_code, prev_res, prev_rb)
+    critique_text = build_critique_prompt(
+        base_rec["scene_prompt"],
+        perturbed_code,
+        prev_res,
+        prev_rb,
+        target_img=tgt_img,
+        prev_render_img=prev_img,
+    )
     comp_img = make_side_by_side_image(tgt_img, prev_img, tile_size=image_size)
 
     return {
@@ -602,10 +730,10 @@ def build_grpo_blender_dataset(
                         records.append(rec)
         print(f"[Blender Dataset] Rendered {len(records)} procedural `scene_lib` + Poly Haven PBR environments.")
 
-        # Optional multi-turn visual critique RL records (2-image: Target + Imperfect Turn-1 Render)
+        # Optional multi-turn visual critique RL records (side-by-side Target + Imperfect Turn-1 Render)
         if multiturn_ratio > 0.0 and records:
             n_mt = max(1, int(round(len(records) * multiturn_ratio)))
-            mt_inputs = [(records[i % len(records)], i % 4) for i in range(n_mt)]
+            mt_inputs = [(records[i % len(records)], i % 6) for i in range(n_mt)]
             workers = max(1, min(len(mt_inputs), int(os.environ.get("BLENDER_REWARD_WORKERS", "4"))))
             mt_added = 0
             with ThreadPoolExecutor(max_workers=workers) as pool:
