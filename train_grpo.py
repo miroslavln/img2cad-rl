@@ -728,6 +728,17 @@ def main() -> None:
         help="Optional directory of pre-generated PBR-painted Hunyuan3D-2 `.glb` meshes to mix into Phase 8 procedural training scenes",
     )
     parser.add_argument(
+        "--real-images-dataset",
+        default=None,
+        help="Train GRPO directly on a real photographs HF dataset (e.g. 'ellljoy/interior-design') with zero synthetic gt_code required",
+    )
+    parser.add_argument(
+        "--num-real-images",
+        type=int,
+        default=200,
+        help="Number of real photographs to load when --real-images-dataset is set",
+    )
+    parser.add_argument(
         "--include-text-prompt",
         action="store_true",
         help="Include scene text descriptions & keyword checks alongside target images (default: pure Image -> Blender)",
@@ -741,18 +752,28 @@ def main() -> None:
 
     hf_count = 0 if args.synthetic_only else args.num_hf_samples
     if args.env == "blender":
-        from blender_env.dataset import PROCEDURAL_BLENDER_SCENES, build_grpo_blender_dataset
+        from blender_env.dataset import PROCEDURAL_BLENDER_SCENES, build_grpo_blender_dataset, build_real_images_grpo_dataset
         from blender_env.reward import trl_blender_format_reward_fn, trl_grpo_blender_reward_fn
 
-        dataset = build_grpo_blender_dataset(
-            num_hf_samples=hf_count,
-            hf_dataset_id=args.blender_dataset,
-            include_procedural=True,
-            num_procedural_variations=args.num_procedural_variations,
-            multiturn_ratio=args.multiturn_ratio,
-            glb_bank_dir=args.glb_bank_dir,
-            image_only=not args.include_text_prompt,
-        )
+        if args.real_images_dataset:
+            dataset = build_real_images_grpo_dataset(
+                hf_dataset_id=args.real_images_dataset,
+                num_samples=args.num_real_images,
+                image_only=not args.include_text_prompt,
+            )
+            if args.sft_steps > 0:
+                print("[Real-Image GRPO] Skipping SFT warmup (pure real-photo RL uses --init-lora warm-start).")
+                args.sft_steps = 0
+        else:
+            dataset = build_grpo_blender_dataset(
+                num_hf_samples=hf_count,
+                hf_dataset_id=args.blender_dataset,
+                include_procedural=True,
+                num_procedural_variations=args.num_procedural_variations,
+                multiturn_ratio=args.multiturn_ratio,
+                glb_bank_dir=args.glb_bank_dir,
+                image_only=not args.include_text_prompt,
+            )
         active_reward_funcs = [trl_grpo_blender_reward_fn, trl_blender_format_reward_fn]
     else:
         from grpo_reward_adapter import trl_cad_format_reward_fn, trl_grpo_3d_reward_fn

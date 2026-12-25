@@ -912,3 +912,95 @@ def build_grpo_blender_dataset(
         raise RuntimeError("No valid Blender training scenes were compiled.")
 
     return Dataset.from_list(records)
+
+
+_REAL_IMG_KEYWORDS: tuple[str, ...] = (
+    "table", "chair", "sofa", "couch", "bed", "lamp", "rug", "carpet",
+    "window", "curtain", "plant", "shelf", "bookshelf", "desk", "cabinet",
+    "island", "stool", "vase", "art", "painting", "mirror", "bench", "floor", "wall",
+)
+
+
+def build_real_images_grpo_dataset(
+    hf_dataset_id: str = "ellljoy/interior-design",
+    num_samples: int = 200,
+    image_size: int = 320,
+    image_only: bool = False,
+) -> Dataset:
+    """Build a pure REAL-PHOTOGRAPHS GRPO dataset (no ground-truth bpy code needed!).
+
+    Streams real interior/architectural photographs from Hugging Face (default `ellljoy/interior-design`),
+    center-crops to square RGB, and packs `(image, prompt, target_png_bytes, scene_spec)` for verifiable
+    Blender 3D Physics + Camera/Exposure + DINOv2/CLIP/LPIPS/FG-SSIM GRPO training.
+    """
+    from datasets import load_dataset
+
+    print(f"[Real-Image Dataset] Loading up to {num_samples} real interior photos from {hf_dataset_id} ...")
+    try:
+        ds = load_dataset(hf_dataset_id, split="train", streaming=True)
+    except Exception:
+        ds = load_dataset(hf_dataset_id, split=f"train[:{num_samples * 2}]")
+
+    records: list[dict[str, Any]] = []
+    for idx, row in enumerate(ds):
+        if len(records) >= num_samples or idx >= num_samples * 4:
+            break
+        im = row.get("images") or row.get("image")
+        if im is None or not isinstance(im, Image.Image):
+            continue
+        im = im.convert("RGB")
+        w, h = im.size
+        if min(w, h) < 128:
+            continue
+        # Center-crop to square so aspect ratio matches 1:1 Blender renders
+        side = min(w, h)
+        left = (w - side) // 2
+        top = (h - side) // 2
+        im = im.crop((left, top, left + side, top + side)).resize((image_size, image_size), Image.Resampling.LANCZOS)
+
+        buf = io.BytesIO()
+        im.save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+
+        raw_prompt = str(row.get("prompt") or row.get("caption") or row.get("text") or "Photorealistic interior room scene").strip()
+        plower = raw_prompt.lower()
+        kws = [kw for kw in _REAL_IMG_KEYWORDS if kw in plower][:5]
+        if not kws:
+            kws = ["floor", "wall"]
+
+        if image_only:
+            user_text = (
+                "Reconstruct the 3D Blender scene shown in this real photograph using `scene_lib` (`import scene_lib as sl`). "
+                "Match the room layout, sunlit windows/drapes, furniture, colors, camera framing, and lighting. "
+                "Output a single ```python ... ``` block."
+            )
+        else:
+            user_text = (
+                f"Instruction: {raw_prompt}\n\n"
+                "Reconstruct the 3D Blender scene shown in this real photograph and description using `scene_lib` (`import scene_lib as sl`). "
+                "Match the room layout, sunlit windows/drapes, furniture, colors, camera framing, and lighting. "
+                "Output a single ```python ... ``` block."
+            )
+
+        records.append(
+            {
+                "part_id": f"real_photo_{idx:04d}",
+                "image": im,
+                "prompt": [
+                    {"role": "system", "content": [{"type": "text", "text": BLENDER_SYSTEM_PROMPT}]},
+                    {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": user_text}]},
+                ],
+                "scene_prompt": raw_prompt,
+                "target_png_bytes": png_bytes,
+                "min_objects": 5,
+                "min_materials": 4,
+                "required_keywords": kws,
+                "auto_light": False,
+                "prev_reward": -1.0,
+            }
+        )
+
+    if not records:
+        raise RuntimeError(f"Failed to load any real images from {hf_dataset_id}.")
+    print(f"[Real-Image Dataset] Loaded {len(records)} real photographs from {hf_dataset_id}.")
+    return Dataset.from_list(records)
