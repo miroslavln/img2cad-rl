@@ -25,22 +25,18 @@ BLENDER_SYSTEM_PROMPT = """You are an expert 3D technical artist writing compact
 Available `scene_lib` (`sl`) API:
 - Lighting & Camera (always call first):
   - `sl.set_hdri(asset_id, strength=1.0, sun_energy=3.0)` (HDRIs: "studio_small_09", "brown_photostudio_02", "kloofendal_48d_partly_cloudy_puresky", "photo_studio_loft_hall")
-  - `sl.set_camera(location=(x, y, z), target=(tx, ty, tz), lens=42)`
+  - `sl.set_camera(location=(x, y, z), target=(tx, ty, tz), lens=40, dof_fstop=5.6)`
 - PBR Materials:
-  - `sl.pbr_mat(name, color=(r, g, b), metallic=0.0, roughness=0.45, polyhaven_tex=None, uv_scale=1.5)`
-  - Textures: "concrete_floor_02", "wood_floor_deck", "plastered_wall", "dark_wood", "limestone_wall", "fabric_pattern_07"
-- Grounded Geometry & Furniture (`z_base=0.0` rests flush on Z=0 floor):
-  - `sl.add_floor(name, size=(w, d), mat=...)`
-  - `sl.add_wall(name, xy=(x, y), width=..., height=..., mat=...)`
-  - `sl.add_box(name, xy=(x, y), size=(w, d, h), z_base=0.0, rot_z_deg=0.0, mat=...)`
-  - `sl.add_cyl(name, xy=(x, y), radius=..., height=..., z_base=0.0, mat=...)`
-  - `sl.add_sphere(name, xy=(x, y), radius=..., z_base=0.0, mat=...)`
-  - `z_top = sl.add_table(name, xy=(x, y), size=(w, d, h), top_mat=..., leg_mat=...)`
-  - `sl.add_chair(name, xy=(x, y), rot_z_deg=0.0, seat_mat=..., leg_mat=...)`
-  - `sl.add_sofa(name, xy=(x, y), width=..., depth=..., seat_h=..., back_h=..., mat=...)`
-  - `sl.add_floor_lamp(name, xy=(x, y), height=..., metal_mat=..., shade_mat=...)`
-  - `sl.add_arch(name, xy=(x, y), span=..., pillar_h=..., pillar_r=..., lintel_h=..., mat=...)`
-  - `sl.place_polyhaven_model("brass_vase_01", name=..., xy=(x, y), z_base=z_top, target_height=0.35)`
+  - `sl.pbr_mat(name, color=(r, g, b), metallic=0.0, roughness=0.45, polyhaven_tex=None, uv_scale=1.0, tint_strength=0.35)`
+  - Textures: "patterned_slate_tiles", "monastery_stone_floor", "plastered_wall", "clay_plaster", "wood_floor", "concrete_floor_02", "granite_tile"
+- Enclosed Rooms, Sculpted CC0 Poly Haven 3D Assets & Grounded Geometry:
+  - `sl.add_room(width=6.2, depth=5.6, height=3.1, floor_mat=..., wall_mat=..., window_side="right", window_light_energy=280.0, ceiling_spots=0)`
+  - `obj = sl.place_asset(asset_id, name=..., xy=(x, y), z_base=0.0, target_height=..., rot_z_deg=0.0, tint_color=None, tint_strength=0.75)`
+    (Models: "WoodenTable_01", "CoffeeTable_01", "GreenChair_01", "ArmChair_01", "sofa_02", "brass_vase_03", "ceramic_vase_01", "calathea_orbifolia_01")
+  - `b = sl.bounds(obj)` -> exact world AABB (`b["min_x"]`, `b["max_x"]`, `b["max_z"]`) for collision-free chair & tabletop placement!
+  - `sl.add_floor(name, size=(w, d), mat=...)` · `sl.add_box(...)` · `sl.add_cyl(..., bevel=0.01)` · `sl.add_sphere(...)`
+  - `sl.add_floor_lamp(name, xy=(x, y), height=1.8, metal_mat=..., shade_mat=..., bulb_energy=50.0)`
+  - `sl.add_arch(name, xy=(x, y), span=2.0, pillar_h=2.5, pillar_r=0.25, lintel_h=0.45, mat=...)`
 
 Rules:
 1. Output ONLY one executable Python block fenced with ```python ... ``` starting with `import scene_lib as sl`.
@@ -52,95 +48,90 @@ Rules:
 PROCEDURAL_BLENDER_SCENES: list[dict[str, Any]] = [
     {
         "scene_id": "seed_dining_nook",
-        "instruction": "Create a modern dining nook with a dark concrete floor, warm plaster back wall, four-legged oak dining table, two teal upholstered chairs, and a polished brass vase on the table.",
+        "instruction": "Create a modern enclosed dining room with slate tile floor, warm plaster walls with window daylight, sculpted oak dining table, two teal upholstered chairs flanking the table, and a polished brass vase on top.",
         "keywords": ["floor", "wall", "table", "chair", "vase"],
         "script": """import scene_lib as sl
 
-sl.set_hdri("brown_photostudio_02", strength=1.05, sun_energy=3.2)
-sl.set_camera(location=(3.9, -4.2, 2.4), target=(0.0, 0.1, 0.85), lens=42)
+sl.set_hdri("brown_photostudio_02", strength=0.35, sun_energy=0.0)
+sl.set_camera(location=(2.2, -3.1, 1.55), target=(0.0, 0.25, 0.72), lens=38, dof_fstop=5.6)
 
-m_floor = sl.pbr_mat("SlateFloorMat", color=(0.20, 0.22, 0.25), roughness=0.58, polyhaven_tex="concrete_floor_02", uv_scale=1.5)
-m_wall = sl.pbr_mat("PlasterWallMat", color=(0.82, 0.79, 0.74), roughness=0.76, polyhaven_tex="plastered_wall", uv_scale=1.2)
-m_oak = sl.pbr_mat("OakTableMat", color=(0.56, 0.36, 0.18), roughness=0.38, polyhaven_tex="wood_floor_deck", uv_scale=2.0)
-m_teal = sl.pbr_mat("TealChairMat", color=(0.14, 0.42, 0.48), roughness=0.70, polyhaven_tex="fabric_pattern_07", uv_scale=3.0)
-m_leg = sl.pbr_mat("DarkWoodLegMat", color=(0.18, 0.14, 0.11), roughness=0.42)
-m_brass = sl.pbr_mat("BrassVaseMat", color=(0.90, 0.68, 0.22), metallic=0.94, roughness=0.14)
+m_floor = sl.pbr_mat("SlateFloorMat", color=(0.24, 0.26, 0.29), roughness=0.45, polyhaven_tex="patterned_slate_tiles", uv_scale=0.9, tint_strength=0.55)
+m_wall = sl.pbr_mat("PlasterWallMat", color=(0.91, 0.88, 0.82), roughness=0.80, polyhaven_tex="plastered_wall", uv_scale=0.8, tint_strength=0.35)
+m_oak = sl.pbr_mat("OakTableMat", color=(0.64, 0.44, 0.25), roughness=0.38, polyhaven_tex="wood_floor", uv_scale=1.6, tint_strength=0.35)
+m_brass = sl.pbr_mat("BrassVaseMat", color=(0.92, 0.72, 0.24), metallic=0.95, roughness=0.14)
 
-sl.add_floor("SlateFloor", size=(8.0, 8.0), mat=m_floor)
-sl.add_wall("PlasterWall", xy=(0.0, 2.2), width=8.0, height=3.0, mat=m_wall)
-z_top = sl.add_table("OakTable", xy=(0.0, 0.0), size=(1.60, 0.95, 0.78), top_mat=m_oak, leg_mat=m_oak)
-sl.add_chair("ChairLeft", xy=(-1.18, 0.0), rot_z_deg=-90, seat_mat=m_teal, leg_mat=m_leg)
-sl.add_chair("ChairRight", xy=(1.18, 0.0), rot_z_deg=90, seat_mat=m_teal, leg_mat=m_leg)
-sl.place_polyhaven_model("brass_vase_01", name="BrassVase", xy=(0.0, 0.0), z_base=z_top, target_height=0.34, fallback_fn=lambda: sl.add_sphere("BrassVase", xy=(0.0, 0.0), radius=0.17, z_base=z_top, mat=m_brass))
+sl.add_room(width=6.4, depth=5.6, height=3.1, floor_mat=m_floor, wall_mat=m_wall, window_side="right", window_light_energy=300.0)
+tbl = sl.place_asset("WoodenTable_01", name="OakTable", xy=(0.0, 0.25), z_base=0.0, target_height=0.76, fallback_fn=lambda: sl.add_table("OakTable", xy=(0.0, 0.25), size=(1.65, 0.95, 0.76), top_mat=m_oak))
+tb = sl.bounds(tbl)
+sl.place_asset("GreenChair_01", name="ChairLeft", xy=(tb["min_x"] - 0.38, 0.25), z_base=0.0, target_height=0.82, rot_z_deg=90, tint_color=(0.10, 0.38, 0.46), tint_strength=0.82)
+sl.place_asset("GreenChair_01", name="ChairRight", xy=(tb["max_x"] + 0.38, 0.25), z_base=0.0, target_height=0.82, rot_z_deg=-90, tint_color=(0.10, 0.38, 0.46), tint_strength=0.82)
+sl.place_asset("brass_vase_03", name="BrassVase", xy=(0.0, 0.25), z_base=tb["max_z"], target_height=0.32, fallback_fn=lambda: sl.add_sphere("BrassVase", xy=(0.0, 0.25), radius=0.16, z_base=tb["max_z"], mat=m_brass))
 """,
     },
     {
         "scene_id": "seed_courtyard_arch",
-        "instruction": "Build a sunlit stone courtyard monument with a concrete plaza floor, two limestone pillars supporting an overhead arch lintel, and a granite plinth holding a metallic bronze orb.",
+        "instruction": "Build a sunlit stone courtyard monument with stone plaza floor, classical limestone arch with stepped bases and capitals, and a dark granite plinth holding a polished bronze orb.",
         "keywords": ["floor", "pillar", "lintel", "plinth", "orb"],
         "script": """import scene_lib as sl
 
-sl.set_hdri("kloofendal_48d_partly_cloudy_puresky", strength=1.0, sun_energy=4.4, sun_rot_deg=(46, 12, 36))
-sl.set_camera(location=(4.4, -4.6, 2.6), target=(0.0, 0.1, 1.1), lens=42)
+sl.set_hdri("kloofendal_48d_partly_cloudy_puresky", strength=1.1, rotation_z_deg=35, sun_energy=5.0, sun_rot_deg=(48, 10, 42))
+sl.set_camera(location=(2.8, -4.3, 1.55), target=(0.0, 0.15, 1.30), lens=42, dof_fstop=5.6)
 
-m_plaza = sl.pbr_mat("PlazaFloorMat", color=(0.48, 0.46, 0.42), roughness=0.78, polyhaven_tex="concrete_floor_02", uv_scale=1.2)
-m_stone = sl.pbr_mat("LimestoneMat", color=(0.76, 0.72, 0.65), roughness=0.72, polyhaven_tex="limestone_wall", uv_scale=1.5)
-m_granite = sl.pbr_mat("GranitePlinthMat", color=(0.28, 0.30, 0.34), roughness=0.42)
-m_bronze = sl.pbr_mat("BronzeOrbMat", color=(0.82, 0.52, 0.20), metallic=0.92, roughness=0.16)
+m_plaza = sl.pbr_mat("PlazaFloorMat", color=(0.76, 0.73, 0.67), roughness=0.72, polyhaven_tex="monastery_stone_floor", uv_scale=0.65, tint_strength=0.30)
+m_stone = sl.pbr_mat("LimestoneMat", color=(0.82, 0.77, 0.69), roughness=0.76, polyhaven_tex="clay_plaster", uv_scale=0.9, tint_strength=0.35)
+m_granite = sl.pbr_mat("GranitePlinthMat", color=(0.16, 0.18, 0.20), roughness=0.34, polyhaven_tex="granite_tile", uv_scale=1.5, tint_strength=0.65)
+m_bronze = sl.pbr_mat("BronzeOrbMat", color=(0.80, 0.52, 0.22), metallic=0.94, roughness=0.14)
 
-sl.add_floor("CourtyardFloor", size=(9.0, 9.0), mat=m_plaza)
-sl.add_arch("LimestoneArch", xy=(0.0, 0.50), span=2.2, pillar_h=2.2, pillar_r=0.24, lintel_h=0.36, mat=m_stone)
-sl.add_cyl("GranitePlinth", xy=(0.0, -0.50), radius=0.44, height=0.72, z_base=0.0, mat=m_granite)
-sl.add_sphere("BronzeOrb", xy=(0.0, -0.50), radius=0.34, z_base=0.72, mat=m_bronze)
+sl.add_floor("CourtyardFloor", size=(14.0, 14.0), mat=m_plaza)
+sl.add_box("CourtyardWall", xy=(0.0, 3.6), size=(14.0, 0.35, 1.15), z_base=0.0, mat=m_stone, bevel=0.02)
+sl.add_arch("LimestoneArch", xy=(0.0, 0.75), span=2.0, pillar_h=2.55, pillar_r=0.25, lintel_h=0.46, mat=m_stone)
+sl.add_cyl("GranitePlinth", xy=(0.0, -0.55), radius=0.42, height=1.02, z_base=0.0, mat=m_granite, bevel=0.012)
+sl.add_sphere("BronzeOrb", xy=(0.0, -0.55), radius=0.36, z_base=1.02, mat=m_bronze)
 """,
     },
     {
         "scene_id": "seed_gallery_pedestals",
-        "instruction": "Create a museum gallery with dark concrete floor, white back wall, and three stepped white cylindrical pedestals supporting cobalt, gold, and terracotta spherical sculptures.",
+        "instruction": "Create an enclosed museum gallery with dark concrete floor, white walls, ceiling spotlights, and three stepped beveled white pedestals supporting cobalt, gold, and terracotta spherical sculptures.",
         "keywords": ["floor", "pedestal", "gold", "cobalt", "terracotta"],
         "script": """import scene_lib as sl
 
-sl.set_hdri("studio_small_09", strength=0.95, sun_energy=2.8)
-sl.set_camera(location=(3.8, -4.3, 2.3), target=(0.0, 0.0, 0.95), lens=44)
+sl.set_hdri("studio_small_09", strength=0.30, sun_energy=0.0)
+sl.set_camera(location=(2.1, -3.5, 1.45), target=(0.0, 0.15, 0.95), lens=40, dof_fstop=5.6)
 
-m_floor = sl.pbr_mat("GalleryFloorMat", color=(0.20, 0.21, 0.24), roughness=0.52, polyhaven_tex="concrete_floor_02", uv_scale=1.4)
-m_wall = sl.pbr_mat("GalleryWallMat", color=(0.86, 0.86, 0.84), roughness=0.75)
-m_ped = sl.pbr_mat("WhitePedestalMat", color=(0.90, 0.90, 0.88), roughness=0.28)
-m_cobalt = sl.pbr_mat("CobaltMat", color=(0.14, 0.40, 0.88), metallic=0.35, roughness=0.14)
-m_gold = sl.pbr_mat("GoldMat", color=(0.95, 0.74, 0.22), metallic=0.96, roughness=0.10)
-m_clay = sl.pbr_mat("TerracottaMat", color=(0.76, 0.34, 0.22), roughness=0.60)
+m_floor = sl.pbr_mat("GalleryFloorMat", color=(0.24, 0.25, 0.27), roughness=0.38, polyhaven_tex="concrete_floor_02", uv_scale=0.85, tint_strength=0.45)
+m_wall = sl.pbr_mat("GalleryWallMat", color=(0.91, 0.91, 0.89), roughness=0.78)
+m_ped = sl.pbr_mat("WhitePedestalMat", color=(0.93, 0.93, 0.91), roughness=0.30)
+m_cobalt = sl.pbr_mat("CobaltMat", color=(0.08, 0.24, 0.76), metallic=0.18, roughness=0.08)
+m_gold = sl.pbr_mat("GoldMat", color=(0.96, 0.76, 0.22), metallic=0.98, roughness=0.07)
+m_clay = sl.pbr_mat("TerracottaMat", color=(0.74, 0.34, 0.20), roughness=0.68)
 
-sl.add_floor("GalleryFloor", size=(8.5, 8.5), mat=m_floor)
-sl.add_wall("GalleryWall", xy=(0.0, 2.3), width=8.5, height=3.2, mat=m_wall)
-sl.add_cyl("PedestalLeft", xy=(-1.2, 0.15), radius=0.40, height=0.72, z_base=0.0, mat=m_ped)
-sl.add_cyl("PedestalCenter", xy=(0.0, 0.0), radius=0.46, height=1.10, z_base=0.0, mat=m_ped)
-sl.add_cyl("PedestalRight", xy=(1.2, 0.15), radius=0.40, height=0.52, z_base=0.0, mat=m_ped)
-sl.add_sphere("CobaltSculpt", xy=(-1.2, 0.15), radius=0.28, z_base=0.72, mat=m_cobalt)
-sl.add_sphere("GoldSculpt", xy=(0.0, 0.0), radius=0.34, z_base=1.10, mat=m_gold)
-sl.add_sphere("TerracottaSculpt", xy=(1.2, 0.15), radius=0.26, z_base=0.52, mat=m_clay)
+sl.add_room(width=6.6, depth=6.0, height=3.4, floor_mat=m_floor, wall_mat=m_wall, window_side="right", window_light_energy=190.0, ceiling_spots=3)
+sl.add_cyl("PedestalLeft", xy=(-1.18, 0.20), radius=0.36, height=0.82, z_base=0.0, mat=m_ped, bevel=0.008)
+sl.add_cyl("PedestalCenter", xy=(0.0, 0.10), radius=0.40, height=1.18, z_base=0.0, mat=m_ped, bevel=0.008)
+sl.add_cyl("PedestalRight", xy=(1.18, 0.20), radius=0.36, height=0.56, z_base=0.0, mat=m_ped, bevel=0.008)
+sl.add_sphere("CobaltSculpt", xy=(-1.18, 0.20), radius=0.28, z_base=0.82, mat=m_cobalt)
+sl.add_sphere("GoldSculpt", xy=(0.0, 0.10), radius=0.33, z_base=1.18, mat=m_gold)
+sl.add_sphere("TerracottaSculpt", xy=(1.18, 0.20), radius=0.26, z_base=0.56, mat=m_clay)
 """,
     },
     {
         "scene_id": "seed_living_lounge",
-        "instruction": "Design a cozy living room lounge with warm hardwood floor, plaster back wall, navy fabric sofa, low walnut coffee table, and standing brass floor lamp beside the sofa.",
+        "instruction": "Design a cozy enclosed living room lounge with warm oak hardwood floor, plaster walls with window daylight, sculpted navy sofa, wooden coffee table, and standing brass floor lamp.",
         "keywords": ["floor", "sofa", "table", "lamp"],
         "script": """import scene_lib as sl
 
-sl.set_hdri("photo_studio_loft_hall", strength=1.0, sun_energy=3.0)
-sl.set_camera(location=(4.0, -4.1, 2.3), target=(0.15, 0.45, 0.75), lens=40)
+sl.set_hdri("photo_studio_loft_hall", strength=0.30, sun_energy=0.0)
+sl.set_camera(location=(1.9, -3.1, 1.35), target=(0.05, 0.55, 0.72), lens=38, dof_fstop=4.5)
 
-m_floor = sl.pbr_mat("OakFloorMat", color=(0.48, 0.34, 0.20), roughness=0.46, polyhaven_tex="wood_floor_deck", uv_scale=1.8)
-m_wall = sl.pbr_mat("PlasterWallMat", color=(0.84, 0.81, 0.76), roughness=0.75, polyhaven_tex="plastered_wall", uv_scale=1.2)
-m_sofa = sl.pbr_mat("NavySofaMat", color=(0.14, 0.22, 0.42), roughness=0.74, polyhaven_tex="fabric_pattern_07", uv_scale=3.0)
-m_walnut = sl.pbr_mat("WalnutMat", color=(0.34, 0.20, 0.11), roughness=0.35, polyhaven_tex="dark_wood", uv_scale=2.0)
-m_brass = sl.pbr_mat("BrassLampMat", color=(0.88, 0.68, 0.24), metallic=0.92, roughness=0.18)
-m_shade = sl.pbr_mat("CreamShadeMat", color=(0.95, 0.91, 0.80), roughness=0.62)
+m_floor = sl.pbr_mat("OakFloorMat", color=(0.56, 0.38, 0.22), roughness=0.40, polyhaven_tex="wood_floor", uv_scale=0.95, tint_strength=0.25)
+m_wall = sl.pbr_mat("PlasterWallMat", color=(0.91, 0.88, 0.82), roughness=0.80, polyhaven_tex="plastered_wall", uv_scale=0.8, tint_strength=0.35)
+m_brass = sl.pbr_mat("BrassLampMat", color=(0.88, 0.68, 0.26), metallic=0.94, roughness=0.18)
+m_shade = sl.pbr_mat("CreamShadeMat", color=(0.97, 0.92, 0.80), roughness=0.68, emission_strength=0.45)
 
-sl.add_floor("HardwoodFloor", size=(8.0, 8.0), mat=m_floor)
-sl.add_wall("LoungeWall", xy=(0.0, 2.1), width=8.0, height=3.0, mat=m_wall)
-sl.add_sofa("NavySofa", xy=(0.0, 1.15), width=2.2, depth=0.86, seat_h=0.44, back_h=0.46, mat=m_sofa)
-sl.add_table("CoffeeTable", xy=(0.0, -0.20), size=(1.32, 0.66, 0.42), top_thick=0.05, leg_w=0.05, top_mat=m_walnut, leg_mat=m_walnut)
-sl.add_floor_lamp("BrassFloorLamp", xy=(1.55, 1.15), height=1.82, metal_mat=m_brass, shade_mat=m_shade)
+sl.add_room(width=5.8, depth=5.4, height=3.1, floor_mat=m_floor, wall_mat=m_wall, window_side="right", window_light_energy=260.0)
+sl.place_asset("sofa_02", name="NavySofa", xy=(-0.10, 1.25), z_base=0.0, target_height=0.86, tint_color=(0.12, 0.20, 0.36), tint_strength=0.82)
+sl.place_asset("CoffeeTable_01", name="CoffeeTable", xy=(-0.15, -0.15), z_base=0.0, target_height=0.42)
+sl.add_floor_lamp("BrassFloorLamp", xy=(1.55, 1.25), height=1.78, metal_mat=m_brass, shade_mat=m_shade, bulb_energy=55.0)
 """,
     },
     {

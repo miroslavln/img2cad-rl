@@ -185,9 +185,21 @@ _BLENDER_HARNESS_TEMPLATE = textwrap.dedent(
 
         scene.cycles.samples = SAMPLES
         scene.cycles.use_denoising = True
+        scene.cycles.max_bounces = 8
+        scene.cycles.diffuse_bounces = 4
+        scene.cycles.glossy_bounces = 4
+        scene.cycles.transmission_bounces = 4
         scene.render.resolution_x = RES_PX
         scene.render.resolution_y = RES_PX
         scene.render.image_settings.file_format = "PNG"
+
+        # Enable Blender 4.2 AgX filmic tone mapping for photorealistic highlight rolloff & contrast
+        try:
+            scene.view_settings.view_transform = "AgX"
+            scene.view_settings.look = "AgX - Medium High Contrast"
+            scene.view_settings.exposure = 0.0
+        except Exception:
+            pass
 
         # Auto-frame a camera to the scene's 3D bounding box if user script did not define one
         if scene.camera is None:
@@ -256,7 +268,7 @@ _BLENDER_HARNESS_TEMPLATE = textwrap.dedent(
                 Vector((0.5 * (aabb[0] + aabb[1]), 0.5 * (aabb[2] + aabb[3]), 0.5 * (aabb[4] + aabb[5])))
             )
             lname = obj.name.lower()
-            is_structural.append(any(tag in lname for tag in ("floor", "ground", "wall", "ceiling", "room")))
+            is_structural.append(any(tag in lname for tag in ("floor", "ground", "wall", "ceiling", "room", "baseboard")))
 
             bm = bmesh.new()
             bm.from_object(obj, depsgraph)
@@ -266,6 +278,8 @@ _BLENDER_HARNESS_TEMPLATE = textwrap.dedent(
 
         # Gravity support: resting near Z=0 floor OR resting within 8cm of another object's top/side support
         for i, (x0, x1, y0, y1, z0, z1) in enumerate(aabbs):
+            if is_structural[i]:
+                continue
             supported = abs(z0) <= 0.06 or (z0 < 0.02 <= z1)
             if not supported:
                 for j, (ox0, ox1, oy0, oy1, oz0, oz1) in enumerate(aabbs):
@@ -285,6 +299,8 @@ _BLENDER_HARNESS_TEMPLATE = textwrap.dedent(
         for i in range(len(bvh_trees)):
             ax0, ax1, ay0, ay1, az0, az1 = aabbs[i]
             for j in range(i + 1, len(bvh_trees)):
+                if is_structural[i] and is_structural[j]:
+                    continue
                 bx0, bx1, by0, by1, bz0, bz1 = aabbs[j]
                 if (
                     (min(ax1, bx1) - max(ax0, bx0) <= eps)

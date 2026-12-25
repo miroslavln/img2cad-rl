@@ -76,6 +76,8 @@ class BlenderRewardBreakdown:
 
 _CLIP_CACHE: dict[str, tuple[Any, Any, str]] = {}
 _CLIP_LOCK = threading.Lock()
+_DINO_CACHE: dict[str, tuple[Any, Any, str]] = {}
+_DINO_LOCK = threading.Lock()
 
 
 def compute_exposure_score(img: Image.Image) -> tuple[float, float, float]:
@@ -228,6 +230,53 @@ def compute_clip_image_similarity(
         return None
 
 
+def _get_dinov2_model(dino_model_id: str = "facebook/dinov2-base") -> tuple[Any, Any, str]:
+    import torch
+    from transformers import AutoImageProcessor, AutoModel
+
+    with _DINO_LOCK:
+        if dino_model_id not in _DINO_CACHE:
+            proc = AutoImageProcessor.from_pretrained(dino_model_id)
+            mdl = AutoModel.from_pretrained(dino_model_id)
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+            if device == "cuda":
+                mdl = mdl.to(device=device, dtype=torch.float16)
+            else:
+                mdl = mdl.to(device)
+            mdl.eval()
+            _DINO_CACHE[dino_model_id] = (proc, mdl, device)
+        return _DINO_CACHE[dino_model_id]
+
+
+def compute_dinov2_similarity(
+    render_img: Image.Image,
+    target_img: Image.Image,
+    dino_model_id: str = "facebook/dinov2-base",
+) -> Optional[float]:
+    """Compute DINOv2 global CLS + spatial patch-grid cosine similarity between render and target in [0, 1]."""
+    try:
+        import torch
+
+        proc, mdl, device = _get_dinov2_model(dino_model_id)
+        inputs = proc(
+            images=[render_img.convert("RGB"), target_img.convert("RGB")],
+            return_tensors="pt",
+        )
+        pv = inputs["pixel_values"].to(device=device, dtype=next(mdl.parameters()).dtype)
+        with _DINO_LOCK, torch.inference_mode():
+            out = mdl(pixel_values=pv)
+            tokens = out.last_hidden_state.float()  # [2, 1 + N_patches, D]
+            tokens = tokens / tokens.norm(dim=-1, keepdim=True).clamp(min=1e-6)
+            cls_cos = float((tokens[0, 0] * tokens[1, 0]).sum().item())
+            patch_cos = float((tokens[0, 1:] * tokens[1, 1:]).sum(dim=-1).mean().item())
+        raw = 0.45 * cls_cos + 0.55 * patch_cos
+        # Map typical cross-render DINOv2 similarity [0.30, 0.92] -> sharpened [0, 1]
+        norm = float(np.clip((raw - 0.30) / 0.62, 0.0, 1.0))
+        return float(norm**1.3)
+    except Exception:
+        return None
+
+
 def compute_optional_clip_score(
     render_img: Image.Image,
     prompt: str,
@@ -254,6 +303,7 @@ def evaluate_blender_scene_result(
     render_image: Optional[Image.Image] = None,
     use_clip: bool = False,
     use_image_embed: bool = True,
+    use_dinov2: bool = True,
 ) -> BlenderRewardBreakdown:
     """Compute anti-reward-hacking total reward in [0, 1] from a `BlenderSceneResult` + rendered image."""
     spec = spec or BlenderSceneSpec()
@@ -314,6 +364,10 @@ def evaluate_blender_scene_result(
             clip_img_sim = compute_clip_image_similarity(img, spec.target_image)
             if clip_img_sim is not None:
                 visual_terms.append(clip_img_sim)
+        if use_dinov2 and os.environ.get("BLENDER_NO_DINOV2", "0") != "1" and os.environ.get("BLENDER_NO_CLIP_EMBED", "0") != "1":
+            dino_sim = compute_dinov2_similarity(img, spec.target_image)
+            if dino_sim is not None:
+                visual_terms.append(dino_sim)
     if (
         spec.target_depth_image is not None
         and scene_res.depth_render_path

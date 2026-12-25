@@ -1,9 +1,13 @@
-"""High-level Blender 4.2 scene construction & Poly Haven CC0 asset library (`scene_lib`).
+"""High-level Blender 4.2 photorealistic scene construction & CC0 Poly Haven asset library (`scene_lib`).
 
-Designed for both:
-  1. Offline / write-through SSD caching of CC0 Poly Haven HDRIs, PBR textures, and GLTF 3D models.
-  2. Concise, physically grounded agent scripts inside headless Blender (`import scene_lib as sl`),
-     where every primitive, furniture assembly, and imported 3D asset is guaranteed flush at `z_base`.
+Features:
+  1. Write-through SSD cache (`~/.cache/blender_rl_assets`) for CC0 Poly Haven HDRIs, PBR textures,
+     and real sculpted GLTF 3D furniture/prop models (522 models & 878 PBR textures available).
+  2. Semantic asset lookup (`sl.place_asset("teal dining chair", ...)`) with optional PBR color tinting
+     that preserves normal/roughness/fabric wrinkle maps.
+  3. Real architectural rooms (`sl.add_room(...)`) with enclosed walls, ceiling, baseboards, recessed
+     window opening + directional window area portal light, beveled architectural arches/pedestals,
+     and AgX-ready lighting + camera Depth of Field.
 """
 
 from __future__ import annotations
@@ -48,7 +52,8 @@ except Exception:
             out_file.write_bytes(dl_resp.read())
         return out_file
 
-# Curated CC0 Poly Haven asset IDs (fast 1k downloads for RL rollouts, 4k optional for hero renders)
+
+# Verified CC0 Poly Haven asset catalogs
 POLYHAVEN_HDRIS: tuple[str, ...] = (
     "studio_small_09",
     "brown_photostudio_02",
@@ -58,21 +63,67 @@ POLYHAVEN_HDRIS: tuple[str, ...] = (
 )
 
 POLYHAVEN_TEXTURES: tuple[str, ...] = (
-    "wood_floor_deck",
+    "patterned_slate_tiles",
+    "monastery_stone_floor",
+    "clay_plaster",
     "plastered_wall",
-    "concrete_floor_02",
+    "wood_floor",
+    "wood_floor_deck",
+    "american_walnut_veneer",
     "dark_wood",
-    "limestone_wall",
+    "concrete_floor_02",
+    "granite_tile",
+    "granite_wall",
+    "denim_fabric",
     "fabric_pattern_07",
 )
 
 POLYHAVEN_MODELS: tuple[str, ...] = (
-    "brass_vase_01",
+    "WoodenTable_01",
+    "WoodenTable_03",
+    "CoffeeTable_01",
+    "industrial_coffee_table",
+    "GreenChair_01",
+    "ArmChair_01",
+    "WoodenChair_01",
     "mid_century_lounge_chair",
-    "coffee_table_round_01",
-    "wooden_table_02",
-    "standing_picture_frame_01",
+    "Sofa_01",
+    "sofa_02",
+    "sofa_03",
+    "brass_vase_01",
+    "brass_vase_02",
+    "brass_vase_03",
+    "ceramic_vase_01",
+    "calathea_orbifolia_01",
+    "hanging_picture_frame_01",
+    "modern_wooden_cabinet",
+    "Shelf_01",
 )
+
+# Semantic keyword -> verified CC0 Poly Haven model ID
+ASSET_CATALOG: dict[str, str] = {
+    "dining_table": "WoodenTable_01",
+    "wooden_table": "WoodenTable_01",
+    "table": "WoodenTable_01",
+    "coffee_table": "CoffeeTable_01",
+    "dining_chair": "GreenChair_01",
+    "upholstered_chair": "GreenChair_01",
+    "chair": "GreenChair_01",
+    "armchair": "ArmChair_01",
+    "lounge_chair": "mid_century_lounge_chair",
+    "wooden_chair": "WoodenChair_01",
+    "sofa": "sofa_02",
+    "couch": "sofa_02",
+    "modern_sofa": "sofa_02",
+    "brass_vase": "brass_vase_03",
+    "vase": "brass_vase_03",
+    "ceramic_vase": "ceramic_vase_01",
+    "plant": "calathea_orbifolia_01",
+    "potted_plant": "calathea_orbifolia_01",
+    "cabinet": "modern_wooden_cabinet",
+    "shelf": "Shelf_01",
+    "picture_frame": "hanging_picture_frame_01",
+}
 
 _UA = {"User-Agent": "img2cad-rl/1.0"}
 
@@ -166,8 +217,21 @@ def fetch_polyhaven_model(
     return main_path
 
 
+def resolve_asset_id(query_or_id: str) -> str:
+    """Resolve either an exact Poly Haven ID or a natural-language furniture query to a verified model ID."""
+    if query_or_id in POLYHAVEN_MODELS:
+        return query_or_id
+    norm = query_or_id.strip().lower().replace(" ", "_")
+    if norm in ASSET_CATALOG:
+        return ASSET_CATALOG[norm]
+    for key, model_id in ASSET_CATALOG.items():
+        if key in norm or any(tok in norm for tok in key.split("_") if len(tok) > 3):
+            return model_id
+    return query_or_id
+
+
 # ---------------------------------------------------------------------------
-# Blender (`bpy`) High-Level Scene Builders (used inside headless Blender)
+# Blender (`bpy`) High-Level Photorealistic Scene Builders
 # ---------------------------------------------------------------------------
 
 
@@ -216,6 +280,7 @@ def set_hdri(
     if sun_energy > 0:
         sd = bpy.data.lights.new("KeySun", type="SUN")
         sd.energy = sun_energy
+        sd.angle = math.radians(2.2)  # Soft realistic solar penumbra
         so = bpy.data.objects.new("KeySun", sd)
         bpy.context.scene.collection.objects.link(so)
         so.rotation_euler = tuple(math.radians(a) for a in sun_rot_deg)
@@ -226,8 +291,9 @@ def set_camera(
     target: tuple[float, float, float] = (0.0, 0.0, 0.85),
     lens: float = 42.0,
     name: str = "SceneCam",
+    dof_fstop: Optional[float] = None,
 ):
-    """Create and aim the active scene camera."""
+    """Create and aim the active scene camera, with optional realistic lens Depth of Field."""
     import bpy
     from mathutils import Vector
 
@@ -236,7 +302,12 @@ def set_camera(
     co = bpy.data.objects.new(name, cd)
     bpy.context.scene.collection.objects.link(co)
     co.location = location
-    co.rotation_euler = (Vector(target) - co.location).to_track_quat("-Z", "Y").to_euler()
+    vec = Vector(target) - co.location
+    co.rotation_euler = vec.to_track_quat("-Z", "Y").to_euler()
+    if dof_fstop is not None and dof_fstop > 0:
+        cd.dof.use_dof = True
+        cd.dof.focus_distance = float(vec.length)
+        cd.dof.aperture_fstop = float(dof_fstop)
     bpy.context.scene.camera = co
     return co
 
@@ -248,9 +319,11 @@ def pbr_mat(
     roughness: float = 0.45,
     polyhaven_tex: Optional[str] = None,
     uv_scale: float = 2.0,
+    tint_strength: float = 0.0,
+    emission_strength: float = 0.0,
     resolution: str = "1k",
 ):
-    """Create a Principled BSDF PBR material, optionally backed by CC0 Poly Haven image textures."""
+    """Create a Principled BSDF PBR material, optionally backed by CC0 Poly Haven image textures + color tint."""
     import bpy
 
     mat = bpy.data.materials.new(name)
@@ -260,6 +333,9 @@ def pbr_mat(
     bsdf.inputs["Base Color"].default_value = (*color, 1.0)
     bsdf.inputs["Metallic"].default_value = metallic
     bsdf.inputs["Roughness"].default_value = roughness
+    if emission_strength > 0 and "Emission Color" in bsdf.inputs:
+        bsdf.inputs["Emission Color"].default_value = (*color, 1.0)
+        bsdf.inputs["Emission Strength"].default_value = emission_strength
 
     if polyhaven_tex and os.environ.get("BLENDER_OFFLINE", "0") != "1":
         try:
@@ -276,7 +352,16 @@ def pbr_mat(
                     tex.projection_blend = 0.2
                     tex.image = bpy.data.images.load(str(maps["diffuse"]), check_existing=True)
                     nt.links.new(mp.outputs["Vector"], tex.inputs["Vector"])
-                    nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
+                    if tint_strength > 0.0:
+                        mix = nt.nodes.new("ShaderNodeMix")
+                        mix.data_type = "RGBA"
+                        mix.blend_type = "MULTIPLY"
+                        mix.inputs["Factor"].default_value = min(1.0, max(0.0, tint_strength))
+                        mix.inputs["B"].default_value = (*color, 1.0)
+                        nt.links.new(tex.outputs["Color"], mix.inputs["A"])
+                        nt.links.new(mix.outputs["Result"], bsdf.inputs["Base Color"])
+                    else:
+                        nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
 
                 if "roughness" in maps:
                     rtex = nt.nodes.new("ShaderNodeTexImage")
@@ -312,6 +397,12 @@ def _assign_mat(obj: Any, mat: Any) -> None:
         obj.data.materials[0] = mat
 
 
+def _add_bevel(obj: Any, width: float = 0.012, segments: int = 2) -> None:
+    mod = obj.modifiers.new(name="Bevel", type="BEVEL")
+    mod.width = width
+    mod.segments = segments
+
+
 def add_box(
     name: str,
     xy: tuple[float, float] = (0.0, 0.0),
@@ -319,6 +410,7 @@ def add_box(
     z_base: float = 0.0,
     rot_z_deg: float = 0.0,
     mat: Any = None,
+    bevel: float = 0.0,
 ):
     """Add a box whose bottom rests flush at `z_base`."""
     import bpy
@@ -328,6 +420,9 @@ def add_box(
     obj = bpy.context.active_object
     obj.name = name
     obj.rotation_euler = (0.0, 0.0, math.radians(rot_z_deg))
+    if bevel > 0:
+        bpy.ops.object.transform_apply(scale=True)
+        _add_bevel(obj, width=bevel, segments=2)
     _assign_mat(obj, mat)
     return obj
 
@@ -338,8 +433,9 @@ def add_cyl(
     radius: float = 0.4,
     height: float = 0.8,
     z_base: float = 0.0,
-    vertices: int = 40,
+    vertices: int = 48,
     mat: Any = None,
+    bevel: float = 0.0,
 ):
     """Add a smooth cylinder whose bottom rests flush at `z_base`."""
     import bpy
@@ -349,6 +445,8 @@ def add_cyl(
     )
     obj = bpy.context.active_object
     obj.name = name
+    if bevel > 0:
+        _add_bevel(obj, width=bevel, segments=2)
     _assign_mat(obj, mat)
     return obj
 
@@ -364,7 +462,7 @@ def add_sphere(
     import bpy
 
     bpy.ops.mesh.primitive_uv_sphere_add(
-        segments=40, ring_count=24, radius=radius, location=(xy[0], xy[1], z_base + radius)
+        segments=48, ring_count=32, radius=radius, location=(xy[0], xy[1], z_base + radius)
     )
     obj = bpy.context.active_object
     obj.name = name
@@ -395,24 +493,102 @@ def add_wall(
     return add_box(name=name, xy=xy, size=(width, thickness, height), z_base=0.0, rot_z_deg=rot_z_deg, mat=mat)
 
 
+def add_room(
+    width: float = 6.4,
+    depth: float = 5.6,
+    height: float = 3.2,
+    floor_mat: Any = None,
+    wall_mat: Any = None,
+    ceiling_mat: Any = None,
+    trim_mat: Any = None,
+    window_side: str = "right",
+    window_light_energy: float = 220.0,
+    window_color: tuple[float, float, float] = (1.0, 0.96, 0.90),
+    ceiling_spots: int = 0,
+) -> None:
+    """Build an enclosed architectural room (floor, 3 walls + ceiling, baseboards, and soft window portal light)."""
+    import bpy
+
+    half_w = 0.5 * width
+    back_y = 0.42 * depth
+    thick = 0.16
+    wm = wall_mat or pbr_mat("RoomWallMat", color=(0.86, 0.84, 0.80), roughness=0.78)
+    cm = ceiling_mat or pbr_mat("RoomCeilingMat", color=(0.94, 0.94, 0.92), roughness=0.85)
+    tm = trim_mat or pbr_mat("RoomBaseboardMat", color=(0.88, 0.87, 0.84), roughness=0.55)
+
+    # Floor & Ceiling
+    add_floor("RoomFloor", size=(width + 0.4, depth + 0.4), mat=floor_mat)
+    add_box("RoomCeiling", xy=(0.0, back_y - 0.5 * depth), size=(width + 0.4, depth + 0.4, 0.12), z_base=height, mat=cm)
+
+    # Back wall + baseboard
+    add_box("RoomWallBack", xy=(0.0, back_y), size=(width, thick, height), z_base=0.0, mat=wm)
+    add_box("RoomBaseboardBack", xy=(0.0, back_y - 0.5 * thick - 0.015), size=(width - 0.04, 0.03, 0.11), z_base=0.0, mat=tm)
+
+    # Left wall (solid) + baseboard
+    side_cy = back_y - 0.5 * depth
+    add_box("RoomWallLeft", xy=(-half_w, side_cy), size=(thick, depth, height), z_base=0.0, mat=wm)
+    add_box("RoomBaseboardLeft", xy=(-half_w + 0.5 * thick + 0.015, side_cy), size=(0.03, depth - 0.04, 0.11), z_base=0.0, mat=tm)
+
+    # Right wall: either solid or with real recessed window opening + directional area portal light
+    if window_side == "right":
+        # Lower sill + upper header + front/back piers around a wide floor-to-ceiling architectural window
+        add_box("RoomWallRightSill", xy=(half_w, side_cy), size=(thick, depth, 0.55), z_base=0.0, mat=wm)
+        add_box("RoomWallRightHeader", xy=(half_w, side_cy), size=(thick, depth, 0.45), z_base=height - 0.45, mat=wm)
+        add_box("RoomWallRightBackPier", xy=(half_w, back_y - 0.55), size=(thick, 1.1, height - 1.0), z_base=0.55, mat=wm)
+        add_box("RoomWallRightFrontPier", xy=(half_w, back_y - depth + 0.55), size=(thick, 1.1, height - 1.0), z_base=0.55, mat=wm)
+
+        # Large soft daylight area portal just inside the window opening
+        ld = bpy.data.lights.new("WindowDaylight", type="AREA")
+        ld.shape = "RECTANGLE"
+        ld.size = max(1.6, depth - 2.4)
+        ld.size_y = max(1.6, height - 1.1)
+        ld.energy = window_light_energy
+        ld.color = window_color
+        if hasattr(ld, "spread"):
+            ld.spread = math.radians(85.0)
+        lo = bpy.data.objects.new("WindowDaylight", ld)
+        bpy.context.scene.collection.objects.link(lo)
+        lo.location = (half_w - 0.15, side_cy + 0.15, 0.55 + 0.5 * (height - 1.0))
+        lo.rotation_euler = (0.0, math.radians(82.0), 0.0)
+    else:
+        add_box("RoomWallRight", xy=(half_w, side_cy), size=(thick, depth, height), z_base=0.0, mat=wm)
+
+    # Optional gallery ceiling spotlights
+    if ceiling_spots > 0:
+        span = min(width - 1.6, 3.0)
+        for i in range(ceiling_spots):
+            frac = 0.0 if ceiling_spots == 1 else (i / (ceiling_spots - 1) - 0.5)
+            sx = frac * span
+            sd = bpy.data.lights.new(f"GallerySpot_{i}", type="SPOT")
+            sd.energy = 160.0
+            sd.spot_size = math.radians(52.0)
+            sd.spot_blend = 0.55
+            sd.shadow_soft_size = 0.18
+            sd.color = (1.0, 0.97, 0.92)
+            so = bpy.data.objects.new(f"GallerySpot_{i}", sd)
+            bpy.context.scene.collection.objects.link(so)
+            so.location = (sx, -0.35, height - 0.12)
+            so.rotation_euler = (math.radians(-12.0), 0.0, 0.0)
+
+
 def add_table(
     name: str = "DiningTable",
     xy: tuple[float, float] = (0.0, 0.0),
     size: tuple[float, float, float] = (1.5, 0.95, 0.78),
-    top_thick: float = 0.06,
-    leg_w: float = 0.07,
+    top_thick: float = 0.05,
+    leg_w: float = 0.06,
     top_mat: Any = None,
     leg_mat: Any = None,
 ) -> float:
-    """Build a physically grounded 4-legged table resting on `Z=0` and return tabletop `z_top`."""
+    """Build a physically grounded 4-legged beveled table resting on `Z=0` and return tabletop `z_top`."""
     w, d, h = size
     leg_h = max(0.1, h - top_thick)
     lm = leg_mat or top_mat
-    dx = 0.5 * w - leg_w
-    dy = 0.5 * d - leg_w
+    dx = 0.5 * w - leg_w * 1.4
+    dy = 0.5 * d - leg_w * 1.4
     for idx, (sx, sy) in enumerate(((-1, -1), (1, -1), (-1, 1), (1, 1))):
-        add_box(f"{name}_Leg{idx}", xy=(xy[0] + sx * dx, xy[1] + sy * dy), size=(leg_w, leg_w, leg_h), z_base=0.0, mat=lm)
-    add_box(f"{name}_Top", xy=xy, size=(w, d, top_thick), z_base=leg_h, mat=top_mat)
+        add_box(f"{name}_Leg{idx}", xy=(xy[0] + sx * dx, xy[1] + sy * dy), size=(leg_w, leg_w, leg_h), z_base=0.0, mat=lm, bevel=0.006)
+    add_box(f"{name}_Top", xy=xy, size=(w, d, top_thick), z_base=leg_h, mat=top_mat, bevel=0.008)
     return h
 
 
@@ -423,7 +599,7 @@ def add_chair(
     seat_mat: Any = None,
     leg_mat: Any = None,
 ) -> None:
-    """Build a physically grounded chair (4 legs + seat + backrest) resting flush on `Z=0`."""
+    """Build a physically grounded beveled chair resting flush on `Z=0`."""
     rad = math.radians(rot_z_deg)
     ca, sa = math.cos(rad), math.sin(rad)
 
@@ -432,9 +608,9 @@ def add_chair(
 
     lm = leg_mat or seat_mat
     for idx, (lx, ly) in enumerate(((-0.20, -0.20), (0.20, -0.20), (-0.20, 0.20), (0.20, 0.20))):
-        add_box(f"{name}_Leg{idx}", xy=_rot(lx, ly), size=(0.05, 0.05, 0.44), z_base=0.0, rot_z_deg=rot_z_deg, mat=lm)
-    add_box(f"{name}_Seat", xy=xy, size=(0.48, 0.48, 0.06), z_base=0.44, rot_z_deg=rot_z_deg, mat=seat_mat)
-    add_box(f"{name}_Back", xy=_rot(0.0, 0.21), size=(0.48, 0.06, 0.42), z_base=0.50, rot_z_deg=rot_z_deg, mat=seat_mat)
+        add_box(f"{name}_Leg{idx}", xy=_rot(lx, ly), size=(0.04, 0.04, 0.44), z_base=0.0, rot_z_deg=rot_z_deg, mat=lm, bevel=0.005)
+    add_box(f"{name}_Seat", xy=xy, size=(0.48, 0.48, 0.06), z_base=0.44, rot_z_deg=rot_z_deg, mat=seat_mat, bevel=0.014)
+    add_box(f"{name}_Back", xy=_rot(0.0, 0.21), size=(0.48, 0.06, 0.42), z_base=0.50, rot_z_deg=rot_z_deg, mat=seat_mat, bevel=0.014)
 
 
 def add_sofa(
@@ -446,9 +622,9 @@ def add_sofa(
     back_h: float = 0.46,
     mat: Any = None,
 ) -> None:
-    """Build a grounded sofa with seat, backrest, and left/right armrests."""
-    add_box(f"{name}_Seat", xy=xy, size=(width, depth, seat_h), z_base=0.0, mat=mat)
-    add_box(f"{name}_Back", xy=(xy[0], xy[1] + 0.5 * depth - 0.11), size=(width, 0.22, back_h), z_base=seat_h, mat=mat)
+    """Build a grounded beveled sofa with seat, backrest, and armrests."""
+    add_box(f"{name}_Seat", xy=xy, size=(width, depth, seat_h), z_base=0.0, mat=mat, bevel=0.03)
+    add_box(f"{name}_Back", xy=(xy[0], xy[1] + 0.5 * depth - 0.11), size=(width, 0.22, back_h), z_base=seat_h, mat=mat, bevel=0.03)
     arm_w = 0.18
     for side, sgn in (("L", -1.0), ("R", 1.0)):
         add_box(
@@ -457,6 +633,7 @@ def add_sofa(
             size=(arm_w, depth - 0.22, 0.22),
             z_base=seat_h,
             mat=mat,
+            bevel=0.025,
         )
 
 
@@ -466,12 +643,24 @@ def add_floor_lamp(
     height: float = 1.85,
     metal_mat: Any = None,
     shade_mat: Any = None,
+    bulb_energy: float = 45.0,
 ) -> None:
-    """Build a grounded standing floor lamp (base + pole + shade)."""
-    add_cyl(f"{name}_Base", xy=xy, radius=0.22, height=0.06, z_base=0.0, mat=metal_mat)
+    """Build a grounded standing floor lamp (beveled brass base + slim pole + warm lit shade)."""
+    import bpy
+
+    add_cyl(f"{name}_Base", xy=xy, radius=0.18, height=0.03, z_base=0.0, mat=metal_mat, bevel=0.006)
     pole_h = max(0.5, height - 0.42)
-    add_cyl(f"{name}_Pole", xy=xy, radius=0.035, height=pole_h, z_base=0.06, mat=metal_mat)
-    add_cyl(f"{name}_Shade", xy=xy, radius=0.26, height=0.36, z_base=0.06 + pole_h, mat=shade_mat)
+    add_cyl(f"{name}_Pole", xy=xy, radius=0.016, height=pole_h, z_base=0.03, mat=metal_mat)
+    sm = shade_mat or pbr_mat(f"{name}_ShadeMat", color=(0.96, 0.91, 0.80), roughness=0.68, emission_strength=0.45)
+    add_cyl(f"{name}_Shade", xy=xy, radius=0.22, height=0.36, z_base=0.03 + pole_h, mat=sm, bevel=0.005)
+    if bulb_energy > 0:
+        bd = bpy.data.lights.new(f"{name}_Bulb", type="POINT")
+        bd.energy = bulb_energy
+        bd.color = (1.0, 0.88, 0.70)
+        bd.shadow_soft_size = 0.15
+        bo = bpy.data.objects.new(f"{name}_Bulb", bd)
+        bpy.context.scene.collection.objects.link(bo)
+        bo.location = (xy[0], xy[1], 0.03 + pole_h + 0.16)
 
 
 def add_arch(
@@ -480,20 +669,55 @@ def add_arch(
     span: float = 2.3,
     pillar_h: float = 2.2,
     pillar_r: float = 0.24,
-    lintel_h: float = 0.36,
+    lintel_h: float = 0.42,
     mat: Any = None,
 ) -> None:
-    """Build a grounded two-pillar architectural arch with overhead lintel."""
+    """Build a classical grounded limestone arch with stepped plinth bases, capitals, and beveled lintel."""
     half = 0.5 * span
-    add_cyl(f"{name}_PillarL", xy=(xy[0] - half, xy[1]), radius=pillar_r, height=pillar_h, z_base=0.0, mat=mat)
-    add_cyl(f"{name}_PillarR", xy=(xy[0] + half, xy[1]), radius=pillar_r, height=pillar_h, z_base=0.0, mat=mat)
+    base_h = 0.14
+    cap_h = 0.12
+    shaft_h = max(0.4, pillar_h - base_h - cap_h)
+    for tag, sx in (("L", -half), ("R", half)):
+        px = xy[0] + sx
+        add_box(f"{name}_Base{tag}", xy=(px, xy[1]), size=(pillar_r * 2.5, pillar_r * 2.5, base_h), z_base=0.0, mat=mat, bevel=0.012)
+        add_cyl(f"{name}_Pillar{tag}", xy=(px, xy[1]), radius=pillar_r, height=shaft_h, z_base=base_h, mat=mat, bevel=0.008)
+        add_box(f"{name}_Cap{tag}", xy=(px, xy[1]), size=(pillar_r * 2.6, pillar_r * 2.6, cap_h), z_base=base_h + shaft_h, mat=mat, bevel=0.012)
     add_box(
         f"{name}_Lintel",
         xy=xy,
-        size=(span + 2.0 * pillar_r + 0.18, pillar_r * 2.4, lintel_h),
+        size=(span + pillar_r * 2.8, pillar_r * 2.5, lintel_h),
         z_base=pillar_h,
         mat=mat,
+        bevel=0.016,
     )
+
+
+def _tint_imported_materials(obj: Any, tint_color: tuple[float, float, float], strength: float = 0.65) -> None:
+    """Blend a target RGB tint into imported GLTF PBR materials while preserving normal/roughness detail."""
+    for slot in obj.material_slots:
+        mat = slot.material
+        if mat is None or not mat.use_nodes or mat.node_tree is None:
+            continue
+        # Copy material per object so tinting one chair doesn't mutate another
+        mat = mat.copy()
+        slot.material = mat
+        nt = mat.node_tree
+        bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if bsdf is None:
+            continue
+        bc_in = bsdf.inputs["Base Color"]
+        if bc_in.is_linked:
+            src_sock = bc_in.links[0].from_socket
+            nt.links.remove(bc_in.links[0])
+            mix = nt.nodes.new("ShaderNodeMix")
+            mix.data_type = "RGBA"
+            mix.blend_type = "COLOR"
+            mix.inputs["Factor"].default_value = min(1.0, max(0.0, strength))
+            mix.inputs["B"].default_value = (*tint_color, 1.0)
+            nt.links.new(src_sock, mix.inputs["A"])
+            nt.links.new(mix.outputs["Result"], bc_in)
+        else:
+            bc_in.default_value = (*tint_color, 1.0)
 
 
 def place_polyhaven_model(
@@ -503,6 +727,8 @@ def place_polyhaven_model(
     z_base: float = 0.0,
     target_height: Optional[float] = None,
     rot_z_deg: float = 0.0,
+    tint_color: Optional[tuple[float, float, float]] = None,
+    tint_strength: float = 0.65,
     resolution: str = "1k",
     fallback_fn: Optional[Callable[[], Any]] = None,
 ):
@@ -514,15 +740,16 @@ def place_polyhaven_model(
         return fallback_fn() if callable(fallback_fn) else None
 
     try:
-        gltf_path = fetch_polyhaven_model(asset_id=asset_id, resolution=resolution)
+        resolved_id = resolve_asset_id(asset_id)
+        gltf_path = fetch_polyhaven_model(asset_id=resolved_id, resolution=resolution)
         before = set(bpy.context.scene.objects)
         bpy.ops.import_scene.gltf(filepath=str(gltf_path))
         new_objs = [o for o in bpy.context.scene.objects if o not in before]
         new_meshes = [o for o in new_objs if o.type == "MESH"]
+        non_mesh_names = [o.name for o in new_objs if o.type != "MESH"]
         if not new_meshes:
-            raise RuntimeError(f"Imported GLTF '{asset_id}' contained no meshes.")
+            raise RuntimeError(f"Imported GLTF '{resolved_id}' contained no meshes.")
 
-        # Join multi-part imported meshes into one clean grounded mesh object so physics/BVH treats it as a unit
         bpy.ops.object.select_all(action="DESELECT")
         for m in new_meshes:
             m.select_set(True)
@@ -530,20 +757,16 @@ def place_polyhaven_model(
         if len(new_meshes) > 1:
             bpy.ops.object.join()
         obj = bpy.context.view_layer.objects.active
-        # Remove any leftover empties from GLTF hierarchy
-        for o in new_objs:
-            if o != obj and o.name in bpy.data.objects:
-                bpy.data.objects.remove(o, do_unlink=True)
+        for oname in non_mesh_names:
+            rem = bpy.data.objects.get(oname)
+            if rem is not None and rem != obj:
+                bpy.data.objects.remove(rem, do_unlink=True)
 
-        obj.name = name or f"PH_{asset_id}"
+        obj.name = name or f"PH_{resolved_id}"
         bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
         bpy.context.view_layer.update()
 
         corners = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
-        min_x = min(c.x for c in corners)
-        max_x = max(c.x for c in corners)
-        min_y = min(c.y for c in corners)
-        max_y = max(c.y for c in corners)
         min_z = min(c.z for c in corners)
         max_z = max(c.z for c in corners)
         cur_h = max(max_z - min_z, 1e-4)
@@ -553,7 +776,6 @@ def place_polyhaven_model(
         obj.rotation_euler = (0.0, 0.0, math.radians(rot_z_deg))
         bpy.context.view_layer.update()
 
-        # Recompute world AABB after scaling & rotation and snap bottom flush to z_base
         corners = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
         cx = 0.5 * (min(c.x for c in corners) + max(c.x for c in corners))
         cy = 0.5 * (min(c.y for c in corners) + max(c.y for c in corners))
@@ -564,8 +786,61 @@ def place_polyhaven_model(
             obj.location.z + (z_base - mz),
         )
         bpy.context.view_layer.update()
+
+        if tint_color is not None:
+            _tint_imported_materials(obj, tint_color=tint_color, strength=tint_strength)
         return obj
     except Exception:
         if callable(fallback_fn):
             return fallback_fn()
         raise
+
+
+def bounds(obj: Any) -> dict[str, float]:
+    """Return world-space AABB bounds and dimensions for any Blender mesh object."""
+    import bpy
+    from mathutils import Vector
+
+    bpy.context.view_layer.update()
+    corners = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
+    xs = [c.x for c in corners]
+    ys = [c.y for c in corners]
+    zs = [c.z for c in corners]
+    return {
+        "min_x": min(xs),
+        "max_x": max(xs),
+        "min_y": min(ys),
+        "max_y": max(ys),
+        "min_z": min(zs),
+        "max_z": max(zs),
+        "width": max(xs) - min(xs),
+        "depth": max(ys) - min(ys),
+        "height": max(zs) - min(zs),
+    }
+
+
+def place_asset(
+    query_or_id: str,
+    name: Optional[str] = None,
+    xy: tuple[float, float] = (0.0, 0.0),
+    z_base: float = 0.0,
+    target_height: Optional[float] = None,
+    rot_z_deg: float = 0.0,
+    tint_color: Optional[tuple[float, float, float]] = None,
+    tint_strength: float = 0.65,
+    resolution: str = "1k",
+    fallback_fn: Optional[Callable[[], Any]] = None,
+):
+    """High-level semantic wrapper around `place_polyhaven_model` (e.g. `sl.place_asset('dining_chair', ...)`)."""
+    return place_polyhaven_model(
+        asset_id=query_or_id,
+        name=name,
+        xy=xy,
+        z_base=z_base,
+        target_height=target_height,
+        rot_z_deg=rot_z_deg,
+        tint_color=tint_color,
+        tint_strength=tint_strength,
+        resolution=resolution,
+        fallback_fn=fallback_fn,
+    )
