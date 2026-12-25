@@ -167,7 +167,8 @@ _BLENDER_HARNESS_TEMPLATE = textwrap.dedent(
         scene.render.engine = "CYCLES"
         prefs = bpy.context.preferences.addons["cycles"].preferences
         gpu_activated = False
-        for backend in ("OPTIX", "CUDA"):
+        # Prefer CUDA before OPTIX: Blender 4.2 OPTIX JIT-stalls (~120s) on Blackwell RTX 5090 drivers, while CUDA renders in ~1.7s!
+        for backend in ("CUDA", "OPTIX"):
             try:
                 prefs.compute_device_type = backend
                 prefs.get_devices()
