@@ -104,12 +104,25 @@ def _detect_hero_objects_vlm(
             except Exception:
                 parsed = []
         if not parsed:
-            # Fallback: extract individual JSON objects with bbox_2d even if array brackets were malformed
+            # Fallback 1: extract individual JSON objects with bbox_2d even if array brackets were malformed
             for om in re.finditer(r"\{[^{}]*\"bbox_2d\"[^{}]*\}", raw):
                 try:
                     parsed.append(json.loads(om.group(0)))
                 except Exception:
                     pass
+        if not parsed:
+            # Fallback 2: tolerant regex for misplaced closing bracket e.g. "bbox_2d": [546, 437, 644, 697, "est_height_m": 0.85]
+            for rm in re.finditer(
+                r'"label"\s*:\s*"([^"]+)"[^{}]*"bbox_2d"\s*:\s*\[\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)',
+                raw,
+            ):
+                parsed.append(
+                    {
+                        "label": rm.group(1),
+                        "bbox_2d": [int(rm.group(2)), int(rm.group(3)), int(rm.group(4)), int(rm.group(5))],
+                        "est_height_m": 0.85,
+                    }
+                )
         if not parsed:
             print(f"    [Detect retry] {sid} raw={raw[:160]!r}")
             with torch.inference_mode():
@@ -121,6 +134,18 @@ def _detect_hero_objects_vlm(
                     parsed = json.loads(m2.group(0))
                 except Exception:
                     parsed = []
+            if not parsed:
+                for rm in re.finditer(
+                    r'"label"\s*:\s*"([^"]+)"[^{}]*"bbox_2d"\s*:\s*\[\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)',
+                    raw2,
+                ):
+                    parsed.append(
+                        {
+                            "label": rm.group(1),
+                            "bbox_2d": [int(rm.group(2)), int(rm.group(3)), int(rm.group(4)), int(rm.group(5))],
+                            "est_height_m": 0.85,
+                        }
+                    )
 
         scene_objs: list[dict[str, Any]] = []
         for idx, item in enumerate(parsed[:4]):
@@ -446,8 +471,10 @@ def _assemble_and_refine_scenes(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run 12-scene Hunyuan3D-2 crop-to-3D + VLM scene assembly eval")
-    parser.add_argument("--adapter", required=True, help="Trained Phase 6 LoRA adapter directory (or base VLM)")
+    parser.add_argument("--adapter", default=None, help="Trained LoRA adapter directory (omit with --prep-only to only build crops + GLBs)")
     parser.add_argument("--out-dir", default="outputs/phase7_hunyuan3d_eval", help="Output directory")
+    parser.add_argument("--glbs-cache-dir", default=None, help="Shared cache dir holding pre-generated crops/_detections.json and glbs/*.glb")
+    parser.add_argument("--prep-only", action="store_true", help="Only run Stage 1 (crops) + Stage 2 (PBR-painted Hunyuan3D-2 GLBs) and exit")
     parser.add_argument("--turns", type=int, default=3, help="Refinement turns per scene")
     parser.add_argument("--candidates", type=int, default=2, help="Best-of-K candidates on Turns 2..K")
     parser.add_argument("--temperature", type=float, default=0.80, help="Sampling temperature on Turns 2..K")
@@ -459,8 +486,13 @@ def main() -> None:
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    all_dets = _detect_hero_objects_vlm(NANO_BANANA_TASKS, crops_dir=out_dir / "crops")
-    all_dets = _generate_hunyuan3d_glbs(all_dets, glbs_dir=out_dir / "glbs", paint_textures=not args.no_paint, use_mini=args.mini)
+    cache_root = Path(args.glbs_cache_dir) if args.glbs_cache_dir else out_dir
+    all_dets = _detect_hero_objects_vlm(NANO_BANANA_TASKS, crops_dir=cache_root / "crops")
+    all_dets = _generate_hunyuan3d_glbs(all_dets, glbs_dir=cache_root / "glbs", paint_textures=not args.no_paint, use_mini=args.mini)
+    if args.prep_only:
+        print(f"[Prep-Only] Cached Stage 1 crops & Stage 2 PBR-painted Hunyuan3D-2 GLBs in {cache_root}")
+        return
+    assert args.adapter, "--adapter is required unless --prep-only is set"
     _assemble_and_refine_scenes(
         tasks=NANO_BANANA_TASKS,
         all_dets=all_dets,

@@ -31,7 +31,9 @@ Available `scene_lib` (`sl`) API:
   - Textures: "patterned_slate_tiles", "monastery_stone_floor", "plastered_wall", "grey_plaster", "clay_plaster", "wood_floor", "wood_floor_deck", "concrete_floor_02", "granite_tile", "marble_01", "terracotta_floor_tiles", "brick_4", "fabric_pattern_07", "fabric_leather_01"
 - Enclosed Rooms, Sunlit Windows/Drapes, Sculpted 3D Assets & Grounded Geometry:
   - `sl.add_room(width=6.2, depth=5.6, height=3.1, floor_mat=..., wall_mat=..., window_side="right", window_light_energy=280.0, window_style="modern", curtains=False, ceiling_spots=0)`
-    (`window_side` is a single string: `"right"`, `"left"`, or `"none"`; `window_style` is `"modern"` or `"factory"`; set `curtains=True` for sheer drapes!)
+    (`window_side` is a single string: `"right"`, `"left"`, or `"none"`; `window_style` is `"modern"`, `"factory"`, or `"arched"`; set `curtains=True` for sheer drapes!)
+  - `sl.add_glass_conservatory(name="Conservatory", width=6.8, depth=7.2, height=3.6, floor_mat=...)` (airy wrought-iron & glass botanical greenhouse)
+  - `sl.add_shoji_wall(name="ShojiWall", xy=(0.0, 2.35), width=5.4, height=2.55)` (Japanese cedar lattice & rice-paper sliding doors)
   - `obj = sl.place_glb(glb_path, name=..., xy=(x, y), z_base=0.0, target_height=..., rot_z_deg=0.0)` (place a custom Hunyuan3D-2 generated `.glb` hero mesh!)
   - `obj = sl.place_asset(asset_id, name=..., xy=(x, y), z_base=0.0, target_height=..., rot_z_deg=0.0, tint_color=None, tint_strength=0.75)`
     (Models: "WoodenTable_01", "round_wooden_table_01", "CoffeeTable_01", "industrial_coffee_table", "metal_office_desk", "ClassicNightstand_01", "GreenChair_01", "dining_chair_02", "ArmChair_01", "bar_chair_round_01", "painted_wooden_bench", "sofa_02", "sofa_03", "Shelf_01", "modern_wooden_cabinet", "desk_lamp_arm_01", "brass_vase_03", "ceramic_vase_01", "potted_plant_01", "potted_plant_02", "calathea_orbifolia_01", "fern_02", "planter_box_01", "Lantern_01")
@@ -296,11 +298,29 @@ def _mat_expr(name: str, rgb: tuple[float, float, float], met: float, rough: flo
     return f'sl.pbr_mat("{name}", color={rgb}, metallic={met}, roughness={rough})'
 
 
-def generate_procedural_blender_scenes(num_variations: int = 24, seed: int = 42) -> list[dict[str, Any]]:
-    """Generate 100%-photorealistic enclosed-room + sculpted Poly Haven 3D asset PBR scenes."""
+def _find_bank_glb(glb_bank_dir: Path | None, *keywords: str) -> str | None:
+    """Find a cached PBR-painted Hunyuan3D-2 `.glb` file matching any keyword in its filename."""
+    if glb_bank_dir is None or not glb_bank_dir.exists():
+        return None
+    glbs = sorted(glb_bank_dir.glob("*.glb"))
+    for kw in keywords:
+        kl = kw.lower()
+        for g in glbs:
+            if kl in g.name.lower() and g.stat().st_size > 1024:
+                return str(g)
+    return None
+
+
+def generate_procedural_blender_scenes(
+    num_variations: int = 24,
+    seed: int = 42,
+    glb_bank_dir: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """Generate 100%-photorealistic enclosed-room, sunlit-window/drape, outdoor, and Hunyuan3D-2 `.glb` scenes."""
     if num_variations <= 0:
         return []
     rng = random.Random(seed)
+    bank = Path(glb_bank_dir) if glb_bank_dir else None
     generated: list[dict[str, Any]] = []
     metals = [m for m in _MATERIAL_PALETTES if m[2] >= 0.4]
     fabrics = [m for m in _MATERIAL_PALETTES if any(t in m[0] for t in ("fabric", "velvet", "linen", "clay"))]
@@ -317,11 +337,12 @@ def generate_procedural_blender_scenes(num_variations: int = 24, seed: int = 42)
     ]
 
     for idx in range(num_variations):
-        template = idx % 8
+        template = idx % 10
         fl_name, fl_rgb, fl_rough, fl_tex, fl_tint = rng.choice(indoor_floors)
         wl_name, wl_rgb, wl_tex = rng.choice(wall_tints)
         win_e = round(rng.uniform(220.0, 320.0), 1)
         win_side = "left" if (idx % 3 == 1) else "right"
+        use_curtains = (idx % 2 == 0)
         cam_x = round(rng.uniform(1.7, 2.5), 2)
         cam_y = round(rng.uniform(-3.6, -2.9), 2)
         cam_z = round(rng.uniform(1.30, 1.68), 2)
@@ -447,7 +468,12 @@ sl.add_floor_lamp("FloorLamp", xy=(1.55, 1.25), height=1.78, metal_mat=m_lamp, s
             )
             keywords = ["floor", "sofa", "table", "lamp"]
         elif template == 4:
-            # Sunlit Scandinavian bedroom with platform bed, nightstands, area rug, and wall art
+            # Sunlit Scandinavian bedroom with left window + sheer drapes + platform bed (or Hunyuan3D-2 GLB bed!)
+            bed_glb = _find_bank_glb(bank, "scandi_bedroom_0_bed", "bed")
+            if bed_glb:
+                bed_line = f'bed = sl.place_glb("{bed_glb}", name="PlatformBed", xy=(0.0, 0.95), z_base=0.0, target_height=0.92, rot_z_deg=0)'
+            else:
+                bed_line = 'sl.add_bed("PlatformBed", xy=(0.0, 0.95), size=(1.75, 2.05, 0.50))'
             script = f"""import scene_lib as sl
 
 sl.set_hdri("brown_photostudio_02", strength=0.35, sun_energy=0.0)
@@ -456,21 +482,25 @@ sl.set_camera(location=({cam_x - 0.1:.2f}, {cam_y - 0.2:.2f}, {cam_z - 0.1:.2f})
 m_floor = sl.pbr_mat("OakFloorMat", color=(0.64, 0.48, 0.30), roughness=0.40, polyhaven_tex="wood_floor", uv_scale=0.95, tint_strength=0.25)
 m_wall = sl.pbr_mat("WallMat", color={wl_rgb}, roughness=0.82, polyhaven_tex="{wl_tex}", uv_scale=0.8, tint_strength=0.35)
 
-sl.add_room(width=5.8, depth=5.6, height=3.0, floor_mat=m_floor, wall_mat=m_wall, window_side="left", window_light_energy={win_e})
+sl.add_room(width=5.8, depth=5.6, height=3.0, floor_mat=m_floor, wall_mat=m_wall, window_side="left", window_light_energy={win_e}, curtains=True)
 sl.add_rug("BedroomRug", xy=(0.0, 0.40), size=(3.0, 2.2))
-sl.add_bed("PlatformBed", xy=(0.0, 0.95), size=(1.75, 2.05, 0.50))
-sl.place_asset("ClassicNightstand_01", name="NightstandLeft", xy=(-1.32, 1.65), z_base=0.0, target_height=0.58)
-sl.place_asset("ClassicNightstand_01", name="NightstandRight", xy=(1.32, 1.65), z_base=0.0, target_height=0.58)
+{bed_line}
+sl.place_asset("ClassicNightstand_01", name="NightstandLeft", xy=(-1.55, 1.55), z_base=0.0, target_height=0.58)
+sl.place_asset("ClassicNightstand_01", name="NightstandRight", xy=(1.55, 1.55), z_base=0.0, target_height=0.58)
 sl.add_wall_art("BedArt", xy=(0.0, 2.25), width=1.05, height=0.75, z_center=1.75)
 """
             instruction = (
                 f"Create a sunlit minimalist Scandinavian bedroom with oak hardwood floor, {wl_name} walls, "
-                "wooden platform bed with crisp white bedding, flanking nightstands, area rug, and framed wall art."
+                "left sunlit window with sheer drapes, wooden platform bed with crisp white bedding, flanking nightstands, area rug, and framed wall art."
             )
             keywords = ["floor", "bed", "nightstand", "rug"]
         elif template == 5:
-            # Modern sunlit home office with desk, chair, bookshelf, desk lamp, and potted plant
+            # Modern sunlit home office with left window + drapes + desk (or Hunyuan3D-2 GLB), chair, bookshelf, lamp, plant
             plant_id = rng.choice(("potted_plant_01", "potted_plant_02", "calathea_orbifolia_01"))
+            desk_glb = _find_bank_glb(bank, "modern_home_office_0_desk", "desk")
+            chair_glb = _find_bank_glb(bank, "modern_home_office_2_chair")
+            desk_line = f'desk = sl.place_glb("{desk_glb}", name="OfficeDesk", xy=(0.0, 0.05), z_base=0.0, target_height=0.75)' if desk_glb else 'desk = sl.place_asset("metal_office_desk", name="OfficeDesk", xy=(0.0, 0.05), z_base=0.0, target_height=0.75)'
+            chair_line = f'sl.place_glb("{chair_glb}", name="OfficeChair", xy=(0.0, db["min_y"] - 0.55), z_base=0.0, target_height=0.84, rot_z_deg=0)' if chair_glb else 'sl.place_asset("GreenChair_01", name="OfficeChair", xy=(0.0, db["min_y"] - 0.55), z_base=0.0, target_height=0.84, rot_z_deg=0, tint_color=(0.18, 0.22, 0.28), tint_strength=0.80)'
             script = f"""import scene_lib as sl
 
 sl.set_hdri("studio_small_09", strength=0.35, sun_energy=0.0)
@@ -479,17 +509,17 @@ sl.set_camera(location=({cam_x - 0.1:.2f}, {cam_y}, {cam_z}), target=(0.0, 0.55,
 m_floor = sl.pbr_mat("FloorMat", color=(0.56, 0.38, 0.22), roughness=0.40, polyhaven_tex="wood_floor", uv_scale=0.95, tint_strength=0.25)
 m_wall = sl.pbr_mat("WallMat", color=(0.86, 0.87, 0.88), roughness=0.80, polyhaven_tex="grey_plaster", uv_scale=0.8, tint_strength=0.30)
 
-sl.add_room(width=5.8, depth=5.4, height=3.1, floor_mat=m_floor, wall_mat=m_wall, window_side="{win_side}", window_light_energy={win_e})
-desk = sl.place_asset("metal_office_desk", name="OfficeDesk", xy=(0.0, 0.05), z_base=0.0, target_height=0.75)
+sl.add_room(width=5.8, depth=5.4, height=3.1, floor_mat=m_floor, wall_mat=m_wall, window_side="left", window_light_energy={win_e}, curtains=True)
+{desk_line}
 db = sl.bounds(desk)
-sl.place_asset("GreenChair_01", name="OfficeChair", xy=(0.0, db["min_y"] - 0.55), z_base=0.0, target_height=0.84, rot_z_deg=0, tint_color=(0.18, 0.22, 0.28), tint_strength=0.80)
+{chair_line}
 sl.place_asset("desk_lamp_arm_01", name="DeskLamp", xy=(db["max_x"] - 0.20, 0.05), z_base=db["max_z"], target_height=0.45)
 sl.place_asset("Shelf_01", name="Bookshelf", xy=(-1.75, 1.55), z_base=0.0, target_height=1.95)
 sl.place_asset("{plant_id}", name="CornerPlant", xy=(1.75, 1.45), z_base=0.0, target_height=1.15)
 """
             instruction = (
-                "Create a sunlit modern home office with hardwood floor, light gray walls, office desk, chair, "
-                "desk lamp, tall bookshelf against the back wall, and a potted plant in the corner."
+                "Create a sunlit modern home office with hardwood floor, light gray walls, left window with sheer drapes, "
+                "office desk, chair, desk lamp, tall bookshelf against the back wall, and a potted plant in the corner."
             )
             keywords = ["floor", "desk", "chair", "shelf", "plant"]
         elif template == 6:
@@ -516,8 +546,73 @@ sl.add_pendant_lamp("PendantRight", xy=(0.58, 0.25), ceiling_z=3.1, drop=0.95)
                 "in front, two hanging black-and-brass pendant lamps above the island, and oak back cabinets."
             )
             keywords = ["floor", "island", "barstool", "pendant"]
+        elif template == 7:
+            # Industrial brick loft studio with tall steel factory window OR Parisian cafe bistro with arched window
+            if idx % 2 == 0:
+                script = f"""import scene_lib as sl
+
+sl.set_hdri("photo_studio_loft_hall", strength=0.35, sun_energy=0.0)
+sl.set_camera(location=({cam_x - 0.1:.2f}, {cam_y}, {cam_z}), target=(0.0, 0.60, 0.85), lens=36, dof_fstop=4.5)
+
+m_floor = sl.pbr_mat("LoftConcreteMat", color=(0.20, 0.21, 0.23), roughness=0.32, polyhaven_tex="concrete_floor_02", uv_scale=0.85, tint_strength=0.45)
+m_brick = sl.pbr_mat("BrickWallMat", color=(0.56, 0.26, 0.18), roughness=0.78, polyhaven_tex="brick_4", uv_scale=0.75, tint_strength=0.40)
+
+sl.add_room(width=6.4, depth=5.8, height=3.3, floor_mat=m_floor, wall_mat=m_brick, window_side="left", window_light_energy={win_e}, window_style="factory")
+sl.place_asset("sofa_03", name="LeatherSofa", xy=(0.0, 1.30), z_base=0.0, target_height=0.86, tint_color=(0.48, 0.24, 0.12), tint_strength=0.78)
+sl.place_asset("industrial_coffee_table", name="IndustrialTable", xy=(0.0, -0.15), z_base=0.0, target_height=0.44)
+sl.add_wall_art("LoftCanvasArt", xy=(0.0, 2.35), width=1.35, height=0.95, z_center=1.78)
+sl.place_asset("potted_plant_01", name="LoftPlant", xy=(1.85, 1.65), z_base=0.0, target_height=1.25)
+"""
+                instruction = (
+                    "Create an industrial artist loft studio with exposed red brick walls, dark polished concrete floor, "
+                    "tall left black steel factory window, cognac leather sofa, industrial coffee table, and large framed wall art."
+                )
+                keywords = ["floor", "sofa", "table", "art"]
+            else:
+                script = f"""import scene_lib as sl
+
+sl.set_hdri("brown_photostudio_02", strength=0.40, sun_energy=0.0)
+sl.set_camera(location=({cam_x - 0.2:.2f}, {cam_y + 0.2:.2f}, {cam_z - 0.1:.2f}), target=(0.0, 0.25, 0.75), lens=38, dof_fstop=4.5)
+
+m_floor = sl.pbr_mat("TerracottaFloorMat", color=(0.70, 0.42, 0.28), roughness=0.58, polyhaven_tex="terracotta_floor_tiles", uv_scale=0.9, tint_strength=0.35)
+m_wall = sl.pbr_mat("CreamWallMat", color=(0.93, 0.89, 0.81), roughness=0.80, polyhaven_tex="plastered_wall", uv_scale=0.8, tint_strength=0.30)
+
+sl.add_room(width=5.6, depth=5.2, height=3.1, floor_mat=m_floor, wall_mat=m_wall, window_side="left", window_light_energy={win_e}, window_style="arched", curtains=False)
+tbl = sl.place_asset("round_wooden_table_01", name="BistroTable", xy=(0.0, 0.25), z_base=0.0, target_height=0.75)
+tb = sl.bounds(tbl)
+sl.place_asset("dining_chair_02", name="CafeChairLeft", xy=(tb["min_x"] - 0.42, 0.25), z_base=0.0, target_height=0.82, rot_z_deg=90)
+sl.place_asset("dining_chair_02", name="CafeChairRight", xy=(tb["max_x"] + 0.42, 0.25), z_base=0.0, target_height=0.82, rot_z_deg=-90)
+sl.place_asset("ceramic_vase_01", name="TableVase", xy=(0.0, 0.25), z_base=tb["max_z"], target_height=0.22)
+sl.place_asset("potted_plant_02", name="OlivePlant", xy=(-1.55, 1.55), z_base=0.0, target_height=1.25)
+"""
+                instruction = (
+                    "Create a Parisian cafe bistro corner with terracotta tile floor, cream plaster walls, sunlit arched left window, "
+                    "round bistro table, two cafe chairs, small ceramic vase, and a potted olive tree."
+                )
+                keywords = ["floor", "table", "chair", "plant"]
+        elif template == 8:
+            # Open-sky Japanese zen garden patio with cedar deck, shoji wall, stone lantern, and bonsai
+            script = f"""import scene_lib as sl
+
+sl.set_hdri("kloofendal_48d_partly_cloudy_puresky", strength=1.05, rotation_z_deg=55, sun_energy=4.2, sun_rot_deg=(38, 12, 50))
+sl.set_camera(location=({cam_x + 0.4:.2f}, {cam_y - 0.6:.2f}, {cam_z}), target=(0.0, 0.45, 0.72), lens=40, dof_fstop=5.0)
+
+m_gravel = sl.pbr_mat("GravelMat", color=(0.82, 0.81, 0.78), roughness=0.86, polyhaven_tex="monastery_stone_floor", uv_scale=1.2, tint_strength=0.45)
+m_deck = sl.pbr_mat("CedarDeckMat", color=(0.60, 0.40, 0.22), roughness=0.48, polyhaven_tex="wood_floor_deck", uv_scale=1.1, tint_strength=0.30)
+
+sl.add_floor("GravelGround", size=(12.0, 12.0), mat=m_gravel)
+sl.add_box("CedarDeck", xy=(0.0, 1.15), size=(5.4, 2.4, 0.14), z_base=0.0, mat=m_deck, bevel=0.01)
+sl.add_shoji_wall("ShojiBackWall", xy=(0.0, 2.35), width=5.4, height=2.55, z_base=0.14)
+sl.place_asset("Lantern_01", name="StoneLantern", xy=(1.35, -0.55), z_base=0.0, target_height=0.95)
+sl.place_asset("potted_plant_01", name="BonsaiPlanter", xy=(-1.15, 0.95), z_base=0.14, target_height=0.88)
+"""
+            instruction = (
+                "Build an outdoor sunlit Japanese zen garden patio with raked white gravel, warm cedar wood deck, "
+                "traditional shoji sliding doors in the background, stone lantern, and a potted bonsai tree."
+            )
+            keywords = ["floor", "shoji", "lantern", "plant"]
         else:
-            # Sunlit Mediterranean stone colonnade or industrial brick loft studio
+            # Open-sky Mediterranean sandstone colonnade OR airy glass botanical conservatory
             if idx % 2 == 0:
                 script = f"""import scene_lib as sl
 
@@ -533,30 +628,30 @@ sl.place_asset("potted_plant_01", name="PlanterLeft", xy=(-1.95, -0.35), z_base=
 sl.place_asset("potted_plant_02", name="PlanterRight", xy=(1.95, -0.35), z_base=0.0, target_height=1.05)
 """
                 instruction = (
-                    "Build a sunlit Mediterranean stone courtyard colonnade with three sandstone arch bays, "
+                    "Build an outdoor sunlit Mediterranean stone courtyard colonnade with three sandstone arch bays, "
                     "terracotta tile floor, and flanking potted Mediterranean plants under clear blue sky."
                 )
                 keywords = ["floor", "colonnade", "pillar", "plant"]
             else:
                 script = f"""import scene_lib as sl
 
-sl.set_hdri("photo_studio_loft_hall", strength=0.35, sun_energy=0.0)
-sl.set_camera(location=({cam_x - 0.1:.2f}, {cam_y}, {cam_z}), target=(0.0, 0.60, 0.85), lens=36, dof_fstop=4.5)
+sl.set_hdri("kloofendal_48d_partly_cloudy_puresky", strength=1.0, rotation_z_deg=25, sun_energy=2.8, sun_rot_deg=(55, 10, 30))
+sl.set_camera(location=({cam_x + 0.1:.2f}, {cam_y - 0.3:.2f}, {cam_z - 0.05:.2f}), target=(0.0, 0.45, 0.85), lens=38, dof_fstop=5.0)
 
-m_floor = sl.pbr_mat("LoftConcreteMat", color=(0.20, 0.21, 0.23), roughness=0.32, polyhaven_tex="concrete_floor_02", uv_scale=0.85, tint_strength=0.45)
-m_brick = sl.pbr_mat("BrickWallMat", color=(0.56, 0.26, 0.18), roughness=0.78, polyhaven_tex="brick_4", uv_scale=0.75, tint_strength=0.40)
+m_floor = sl.pbr_mat("FlagstoneFloorMat", color=(0.62, 0.60, 0.56), roughness=0.68, polyhaven_tex="monastery_stone_floor", uv_scale=0.8, tint_strength=0.30)
 
-sl.add_room(width=6.4, depth=5.8, height=3.3, floor_mat=m_floor, wall_mat=m_brick, window_side="left", window_light_energy={win_e})
-sl.place_asset("sofa_03", name="LeatherSofa", xy=(0.0, 1.30), z_base=0.0, target_height=0.86, tint_color=(0.48, 0.24, 0.12), tint_strength=0.78)
-sl.place_asset("industrial_coffee_table", name="IndustrialTable", xy=(0.0, -0.15), z_base=0.0, target_height=0.44)
-sl.add_wall_art("LoftCanvasArt", xy=(0.0, 2.35), width=1.35, height=0.95, z_center=1.78)
-sl.place_asset("potted_plant_01", name="LoftPlant", xy=(1.85, 1.65), z_base=0.0, target_height=1.25)
+sl.add_glass_conservatory("BotanicalConservatory", width=7.6, depth=7.8, height=3.6, floor_mat=m_floor)
+sl.place_asset("painted_wooden_bench", name="GardenBench", xy=(0.0, 0.35), z_base=0.0, target_height=0.85, tint_color=(0.12, 0.28, 0.18), tint_strength=0.82)
+sl.place_asset("potted_plant_01", name="PlantBackLeft", xy=(-2.15, 1.85), z_base=0.0, target_height=1.10)
+sl.place_asset("potted_plant_02", name="PlantBackRight", xy=(2.15, 1.85), z_base=0.0, target_height=1.05)
+sl.place_asset("calathea_orbifolia_01", name="PlantFrontLeft", xy=(-2.15, -0.85), z_base=0.0, target_height=0.72)
+sl.place_asset("fern_02", name="PlantFrontRight", xy=(2.15, -0.85), z_base=0.0, target_height=0.65)
 """
                 instruction = (
-                    "Create an industrial artist loft studio with exposed red brick walls, dark polished concrete floor, "
-                    "cognac leather sofa, industrial coffee table, large framed wall art, and a tall left window."
+                    "Build a bright glass botanical conservatory greenhouse with wrought-iron glass walls, stone flagstone floor, "
+                    "dark green garden bench in the center, and lush potted tropical plants and ferns around the perimeter."
                 )
-                keywords = ["floor", "sofa", "table", "art"]
+                keywords = ["floor", "bench", "plant"]
 
         generated.append(
             {
@@ -683,6 +778,7 @@ def build_grpo_blender_dataset(
     include_procedural: bool = True,
     num_procedural_variations: int = 0,
     multiturn_ratio: float = 0.0,
+    glb_bank_dir: str | Path | None = None,
     image_size: int = 256,
     samples: int = 12,
     image_only: bool = False,
@@ -692,7 +788,8 @@ def build_grpo_blender_dataset(
 
     if include_procedural:
         proc_items = list(PROCEDURAL_BLENDER_SCENES) + generate_procedural_blender_scenes(
-            num_variations=num_procedural_variations
+            num_variations=num_procedural_variations,
+            glb_bank_dir=glb_bank_dir,
         )
         # Render seed 0 first to populate Poly Haven SSD cache cleanly without parallel download races,
         # then render remaining procedural scenes concurrently across 4 Blender workers.

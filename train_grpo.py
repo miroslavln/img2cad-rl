@@ -723,6 +723,11 @@ def main() -> None:
         help="Fraction of extra multi-turn visual-critique RL examples (side-by-side Target | Previous Render) to mix into SFT & GRPO (e.g. 0.35)",
     )
     parser.add_argument(
+        "--glb-bank-dir",
+        default=None,
+        help="Optional directory of pre-generated PBR-painted Hunyuan3D-2 `.glb` meshes to mix into Phase 8 procedural training scenes",
+    )
+    parser.add_argument(
         "--include-text-prompt",
         action="store_true",
         help="Include scene text descriptions & keyword checks alongside target images (default: pure Image -> Blender)",
@@ -745,6 +750,7 @@ def main() -> None:
             include_procedural=True,
             num_procedural_variations=args.num_procedural_variations,
             multiturn_ratio=args.multiturn_ratio,
+            glb_bank_dir=args.glb_bank_dir,
             image_only=not args.include_text_prompt,
         )
         active_reward_funcs = [trl_grpo_blender_reward_fn, trl_blender_format_reward_fn]

@@ -673,7 +673,7 @@ def add_room(
         pane_x = wall_x - (0.11 if light_x_offset > 0 else -0.11)
         add_box(f"RoomWindowSkyPane{side_tag}", xy=(pane_x, side_cy), size=(0.02, win_span + 0.06, win_h + 0.04), z_base=sill_h, mat=sky_m)
 
-        # Window mullions: single center bar ("modern") or full steel grid ("factory")
+        # Window mullions: single center bar ("modern"), steel grid ("factory"), or arched ("arched")
         if window_style == "factory":
             for mi in range(3):
                 my = side_cy + (mi - 1) * (win_span / 3.2)
@@ -681,6 +681,12 @@ def add_room(
             for hi in range(1, 4):
                 hz = sill_h + hi * (win_h / 4.0)
                 add_box(f"RoomWindowHMullion{side_tag}_{hi}", xy=(wall_x, side_cy), size=(thick + 0.01, win_span, 0.030), z_base=hz, mat=frame_m)
+        elif window_style == "arched":
+            # Parisian arched window trim with double mullions and curved arch header accent
+            for mi in (-0.28, 0.28):
+                add_box(f"RoomWindowVMullion{side_tag}_{mi:+.2f}", xy=(wall_x, side_cy + mi * win_span), size=(thick + 0.01, 0.035, win_h), z_base=sill_h, mat=frame_m)
+            add_box(f"RoomWindowHMullion{side_tag}", xy=(wall_x, side_cy), size=(thick + 0.01, win_span, 0.035), z_base=sill_h + 0.58 * win_h, mat=frame_m)
+            add_box(f"RoomWindowArchCrown{side_tag}", xy=(wall_x, side_cy), size=(thick + 0.03, win_span * 0.85, 0.09), z_base=sill_h + win_h - 0.09, mat=wm, bevel=0.02)
         else:
             add_box(f"RoomWindowMullion{side_tag}", xy=(wall_x, side_cy), size=(thick + 0.01, 0.04, win_h), z_base=sill_h, mat=frame_m)
 
@@ -1099,6 +1105,63 @@ def add_kitchen_island(
     for tag, sgn in (("L", -1.0), ("R", 1.0)):
         add_box(f"{name}_Waterfall{tag}", xy=(xy[0] + sgn * (0.5 * w - 0.03), xy[1]), size=(0.06, d, h - top_t), z_base=0.0, mat=cm, bevel=0.008)
     return h
+
+
+def add_shoji_wall(
+    name: str = "ShojiWall",
+    xy: tuple[float, float] = (0.0, 2.35),
+    width: float = 5.4,
+    height: float = 2.55,
+    z_base: float = 0.0,
+    wood_mat: Any = None,
+    paper_mat: Any = None,
+    **_extra: Any,
+) -> None:
+    """Build a traditional Japanese shoji sliding-screen wall with cedar lattice mullions and glowing rice-paper panels."""
+    wm = wood_mat or pbr_mat(f"{name}_WoodMat", color=(0.48, 0.30, 0.16), roughness=0.48, polyhaven_tex="wood_floor_deck", uv_scale=1.5, tint_strength=0.35)
+    pm = paper_mat or pbr_mat(f"{name}_PaperMat", color=(0.96, 0.94, 0.88), roughness=0.82, emission_strength=0.35)
+    add_box(f"{name}_Panel", xy=xy, size=(width, 0.05, height), z_base=z_base, mat=pm)
+    add_box(f"{name}_TopRail", xy=xy, size=(width + 0.08, 0.09, 0.09), z_base=z_base + height - 0.09, mat=wm)
+    add_box(f"{name}_BotRail", xy=xy, size=(width + 0.08, 0.09, 0.08), z_base=z_base, mat=wm)
+    for i in range(7):
+        vx = xy[0] - 0.5 * width + i * (width / 6.0)
+        add_box(f"{name}_VBar{i}", xy=(vx, xy[1] - 0.02), size=(0.035, 0.04, height), z_base=z_base, mat=wm)
+    for j in range(1, 6):
+        hz = z_base + j * (height / 6.0)
+        add_box(f"{name}_HBar{j}", xy=(xy[0], xy[1] - 0.02), size=(width, 0.035, 0.028), z_base=hz, mat=wm)
+
+
+def add_glass_conservatory(
+    name: str = "Conservatory",
+    width: float = 6.8,
+    depth: float = 7.2,
+    height: float = 3.6,
+    floor_mat: Any = None,
+    iron_mat: Any = None,
+    **_extra: Any,
+) -> None:
+    """Build an airy wrought-iron and bright glass botanical conservatory with arched iron ribs and stone floor."""
+    fm = floor_mat or pbr_mat(f"{name}_FloorMat", color=(0.62, 0.60, 0.55), roughness=0.68, polyhaven_tex="monastery_stone_floor", uv_scale=0.8, tint_strength=0.30)
+    im = iron_mat or pbr_mat(f"{name}_IronMat", color=(0.12, 0.14, 0.13), metallic=0.82, roughness=0.34)
+    glass_m = pbr_mat(f"{name}_GlassMat", color=(0.92, 0.96, 0.94), roughness=0.12, emission_strength=1.8)
+
+    add_floor(f"{name}_RoomFloor", size=(width + 1.0, depth + 1.0), mat=fm)
+    half_w = 0.5 * width
+    back_y = 0.45 * depth
+    side_cy = back_y - 0.5 * depth
+
+    # Translucent bright daylight glass walls + wrought-iron structural columns & horizontal muntins
+    add_box(f"{name}_WindowPaneBack", xy=(0.0, back_y), size=(width, 0.03, height), z_base=0.0, mat=glass_m)
+    add_box(f"{name}_WindowPaneLeft", xy=(-half_w, side_cy), size=(0.03, depth, height), z_base=0.0, mat=glass_m)
+    add_box(f"{name}_WindowPaneRight", xy=(half_w, side_cy), size=(0.03, depth, height), z_base=0.0, mat=glass_m)
+    for bi in range(5):
+        by = back_y - bi * (depth / 4.0)
+        add_box(f"{name}_WindowRibL{bi}", xy=(-half_w + 0.04, by), size=(0.08, 0.08, height), z_base=0.0, mat=im)
+        add_box(f"{name}_WindowRibR{bi}", xy=(half_w - 0.04, by), size=(0.08, 0.08, height), z_base=0.0, mat=im)
+        add_box(f"{name}_WindowBeam{bi}", xy=(0.0, by), size=(width, 0.07, 0.08), z_base=height - 0.08, mat=im)
+    for xi in range(5):
+        bx = -half_w + xi * (width / 4.0)
+        add_box(f"{name}_WindowBackPost{xi}", xy=(bx, back_y - 0.04), size=(0.07, 0.07, height), z_base=0.0, mat=im)
 
 
 def add_wall_art(
