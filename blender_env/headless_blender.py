@@ -172,8 +172,9 @@ _BLENDER_HARNESS_TEMPLATE = textwrap.dedent(
                 prefs.compute_device_type = backend
                 prefs.get_devices()
                 for dev in prefs.devices:
-                    dev.use = True
-                    if dev.type in ("OPTIX", "CUDA"):
+                    is_gpu = (dev.type == backend)
+                    dev.use = is_gpu
+                    if is_gpu:
                         gpu_activated = True
                 if gpu_activated:
                     scene.cycles.device = "GPU"

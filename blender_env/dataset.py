@@ -594,13 +594,14 @@ def _perturb_script_for_multiturn(script: str, mode: int) -> str:
             return re.sub(r"window_light_energy=[0-9.]+", "window_light_energy=40.0", script, count=1)
         return re.sub(r"sun_energy=[0-9.]+", "sun_energy=0.6", script, count=1)
     if m == 4:
-        # Missing middle architectural/hero line (e.g. arch, bed, island, or sofa)
-        lines = [ln for ln in script.strip().splitlines() if ln.strip()]
-        if len(lines) > 6:
-            return "\n".join(lines[:-2] + [lines[-1]]) + "\n"
-    # Missing last prop line
+        # Wrong camera lens / framing (too wide or too narrow)
+        if "lens=" in script:
+            return re.sub(r"lens=[0-9.]+", "lens=22", script, count=1)
+    # Missing last prop line (only if it does not define a variable used later)
     lines = [ln for ln in script.strip().splitlines() if ln.strip()]
-    return "\n".join(lines[:-1]) + "\n"
+    if len(lines) > 4 and "=" not in lines[-1].split("(")[0]:
+        return "\n".join(lines[:-1]) + "\n"
+    return re.sub(r"location=\([^)]+\)", "location=(3.8, -4.6, 2.4)", script, count=1)
 
 
 def _build_multiturn_rl_record(
