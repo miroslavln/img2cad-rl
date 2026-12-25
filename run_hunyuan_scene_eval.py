@@ -213,6 +213,15 @@ def _generate_hunyuan3d_glbs(
             try:
                 cond_im = Image.open(crop_p).convert("RGBA")
                 mesh = shape_pipe(image=cond_im, num_inference_steps=20)[0]
+                # Decimate raw ~500k marching-cubes mesh to 20k faces so xatlas UV unwrap + PBR paint runs in ~15s instead of 15+ min!
+                try:
+                    from hy3dgen.shapegen import DegenerateFaceRemover, FaceReducer, FloaterRemover
+
+                    mesh = FloaterRemover()(mesh)
+                    mesh = DegenerateFaceRemover()(mesh)
+                    mesh = FaceReducer()(mesh, max_facenum=20000)
+                except Exception:
+                    pass
                 if paint_pipe is not None:
                     try:
                         mesh = paint_pipe(mesh, image=cond_im.convert("RGB"))
