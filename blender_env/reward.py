@@ -78,8 +78,13 @@ class BlenderRewardBreakdown:
 
 _CLIP_CACHE: dict[str, tuple[Any, Any, str]] = {}
 _CLIP_LOCK = threading.Lock()
+_SIGLIP_CACHE: dict[str, tuple[Any, Any, str]] = {}
+_SIGLIP_LOCK = threading.Lock()
 _DINO_CACHE: dict[str, tuple[Any, Any, str]] = {}
 _DINO_LOCK = threading.Lock()
+_DEPTH_CACHE: dict[str, tuple[Any, Any, str]] = {}
+_DEPTH_IMG_CACHE: dict[str, Image.Image] = {}
+_DEPTH_LOCK = threading.Lock()
 _LPIPS_CACHE: dict[str, tuple[Any, str]] = {}
 _LPIPS_LOCK = threading.Lock()
 
@@ -234,14 +239,189 @@ def compute_clip_image_similarity(
         return None
 
 
-def _get_dinov2_model(dino_model_id: str = "facebook/dinov2-base") -> tuple[Any, Any, str]:
+def _get_siglip_model(siglip_model_id: str = "google/siglip-so400m-patch14-384") -> tuple[Any, Any, str]:
+    import torch
+    from transformers import AutoModel, AutoProcessor
+
+    with _SIGLIP_LOCK:
+        if siglip_model_id not in _SIGLIP_CACHE:
+            proc = AutoProcessor.from_pretrained(siglip_model_id)
+            mdl = AutoModel.from_pretrained(siglip_model_id)
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+            if device == "cuda":
+                mdl = mdl.to(device=device, dtype=torch.float16)
+            else:
+                mdl = mdl.to(device)
+            mdl.eval()
+            _SIGLIP_CACHE[siglip_model_id] = (proc, mdl, device)
+        return _SIGLIP_CACHE[siglip_model_id]
+
+
+def compute_siglip_image_similarity(
+    render_img: Image.Image,
+    target_img: Image.Image,
+    siglip_model_id: Optional[str] = None,
+) -> Optional[float]:
+    """Compute SigLIP-SO400M (384px) image-to-image cosine similarity in [0, 1]."""
+    try:
+        import torch
+
+        mid = siglip_model_id or os.environ.get("BLENDER_SIGLIP_MODEL", "google/siglip-so400m-patch14-384")
+        proc, mdl, device = _get_siglip_model(mid)
+        inputs = proc(
+            images=[render_img.convert("RGB"), target_img.convert("RGB")],
+            return_tensors="pt",
+        )
+        pv = inputs["pixel_values"].to(device=device, dtype=next(mdl.parameters()).dtype)
+        with _SIGLIP_LOCK, torch.inference_mode():
+            feats = mdl.get_image_features(pixel_values=pv)
+            if not isinstance(feats, torch.Tensor):
+                feats = getattr(feats, "pooler_output", feats[0])
+            feats = feats.float()
+            feats = feats / feats.norm(dim=-1, keepdim=True).clamp(min=1e-6)
+            cos = float((feats[0] * feats[1]).sum().item())
+        norm = float(np.clip((cos - 0.45) / 0.50, 0.0, 1.0))
+        return float(norm**1.4)
+    except Exception:
+        return None
+
+
+_ARCH_CHECKLIST_TERMS: tuple[tuple[str, str], ...] = (
+    ("window", "a room with a bright sunlit window"),
+    ("curtain", "sheer curtains or drapes framing a window"),
+    ("drape", "sheer curtains or drapes framing a window"),
+    ("rug", "a woven area rug on the floor"),
+    ("sofa", "a modern upholstered sofa"),
+    ("bed", "a wooden platform bed with white bedding"),
+    ("table", "a dining or coffee table"),
+    ("desk", "a wooden office desk"),
+    ("chair", "chairs placed neatly around furniture"),
+    ("barstool", "barstools lined up at a kitchen island"),
+    ("island", "a marble kitchen island"),
+    ("lamp", "a glowing floor, desk, or pendant lamp"),
+    ("pendant", "hanging pendant lamps from the ceiling"),
+    ("shelf", "a wooden bookshelf against the wall"),
+    ("plant", "potted green indoor plants"),
+    ("bonsai", "a potted bonsai tree"),
+    ("arch", "a classical stone architectural arch or colonnade"),
+    ("colonnade", "repeating sandstone colonnade arches"),
+    ("brick", "an exposed red brick wall"),
+    ("art", "a framed artwork hanging on the wall"),
+    ("lantern", "a stone garden lantern"),
+    ("bench", "a garden bench"),
+)
+
+
+def compute_siglip_checklist_score(
+    render_img: Image.Image,
+    target_img: Image.Image,
+    prompt: str,
+    siglip_model_id: Optional[str] = None,
+) -> Optional[float]:
+    """Architectural feature-presence checklist via SigLIP: penalizes missing windows, drapes, rugs, or hero furniture."""
+    if not prompt or not prompt.strip():
+        return None
+    pl = prompt.lower()
+    checks: list[str] = []
+    seen: set[str] = set()
+    for kw, desc in _ARCH_CHECKLIST_TERMS:
+        if kw in pl and desc not in seen:
+            seen.add(desc)
+            checks.append(desc)
+    if not checks:
+        return None
+    checks = checks[:8]
+    try:
+        import torch
+
+        mid = siglip_model_id or os.environ.get("BLENDER_SIGLIP_MODEL", "google/siglip-so400m-patch14-384")
+        proc, mdl, device = _get_siglip_model(mid)
+        inputs = proc(
+            text=checks,
+            images=[render_img.convert("RGB"), target_img.convert("RGB")],
+            padding="max_length",
+            truncation=True,
+            return_tensors="pt",
+        )
+        dtype = next(mdl.parameters()).dtype
+        inputs = {
+            k: (v.to(device=device, dtype=dtype) if k == "pixel_values" else v.to(device))
+            for k, v in inputs.items()
+        }
+        with _SIGLIP_LOCK, torch.inference_mode():
+            logits = mdl(**inputs).logits_per_image.float()
+            probs = torch.sigmoid(logits)  # [2, num_checks]
+            p_ren = probs[0].cpu().numpy()
+            p_tgt = probs[1].cpu().numpy()
+        # Score how well the render matches each feature that is genuinely present in the target photo
+        ratios = [float(np.clip(pr / max(pt, 0.15), 0.0, 1.0)) for pr, pt in zip(p_ren, p_tgt)]
+        return float(np.mean(ratios))
+    except Exception:
+        return None
+
+
+def compute_depth_anything_map(
+    img: Image.Image,
+    model_id: Optional[str] = None,
+) -> Optional[Image.Image]:
+    """Estimate a relative depth map for any RGB target photo via Depth Anything V2 (cached per image)."""
+    try:
+        import hashlib
+        import torch
+        from transformers import AutoImageProcessor, AutoModelForDepthEstimation
+
+        rgb = img.convert("RGB")
+        key = hashlib.md5(rgb.resize((64, 64)).tobytes()).hexdigest()
+        with _DEPTH_LOCK:
+            if key in _DEPTH_IMG_CACHE:
+                return _DEPTH_IMG_CACHE[key]
+
+        mid = model_id or os.environ.get("BLENDER_DEPTH_MODEL", "depth-anything/Depth-Anything-V2-Small-hf")
+        with _DEPTH_LOCK:
+            if mid not in _DEPTH_CACHE:
+                proc = AutoImageProcessor.from_pretrained(mid)
+                mdl = AutoModelForDepthEstimation.from_pretrained(mid)
+                device = "cuda" if torch.cuda.is_available() else "cpu"
+                if device == "cuda":
+                    mdl = mdl.to(device=device, dtype=torch.float16)
+                else:
+                    mdl = mdl.to(device)
+                mdl.eval()
+                _DEPTH_CACHE[mid] = (proc, mdl, device)
+            proc, mdl, device = _DEPTH_CACHE[mid]
+
+        inputs = proc(images=rgb, return_tensors="pt")
+        pv = inputs["pixel_values"].to(device=device, dtype=next(mdl.parameters()).dtype)
+        with _DEPTH_LOCK, torch.inference_mode():
+            pred = mdl(pixel_values=pv).predicted_depth  # [1, H, W] (disparity: closer = higher)
+            arr = pred[0].float().cpu().numpy()
+        lo, hi = float(np.min(arr)), float(np.max(arr))
+        norm = (arr - lo) / max(hi - lo, 1e-6)
+        # Invert disparity -> Blender Z-depth convention (farther = brighter)
+        depth_u8 = np.clip((1.0 - norm) * 255.0, 0, 255).astype(np.uint8)
+        depth_im = Image.fromarray(depth_u8, mode="L").resize((256, 256), Image.Resampling.BILINEAR)
+        with _DEPTH_LOCK:
+            if len(_DEPTH_IMG_CACHE) > 256:
+                _DEPTH_IMG_CACHE.clear()
+            _DEPTH_IMG_CACHE[key] = depth_im
+        return depth_im
+    except Exception:
+        return None
+
+
+def _get_dinov2_model(dino_model_id: str = "facebook/dinov2-large") -> tuple[Any, Any, str]:
     import torch
     from transformers import AutoImageProcessor, AutoModel
 
     with _DINO_LOCK:
         if dino_model_id not in _DINO_CACHE:
-            proc = AutoImageProcessor.from_pretrained(dino_model_id)
-            mdl = AutoModel.from_pretrained(dino_model_id)
+            try:
+                proc = AutoImageProcessor.from_pretrained(dino_model_id)
+                mdl = AutoModel.from_pretrained(dino_model_id)
+            except Exception:
+                fallback_id = "facebook/dinov2-base"
+                proc = AutoImageProcessor.from_pretrained(fallback_id)
+                mdl = AutoModel.from_pretrained(fallback_id)
             device = "cuda" if torch.cuda.is_available() else "cpu"
             if device == "cuda":
                 mdl = mdl.to(device=device, dtype=torch.float16)
@@ -255,13 +435,14 @@ def _get_dinov2_model(dino_model_id: str = "facebook/dinov2-base") -> tuple[Any,
 def compute_dinov2_similarity(
     render_img: Image.Image,
     target_img: Image.Image,
-    dino_model_id: str = "facebook/dinov2-base",
+    dino_model_id: Optional[str] = None,
 ) -> Optional[float]:
     """Compute DINOv2 global CLS + spatial patch-grid cosine similarity between render and target in [0, 1]."""
     try:
         import torch
 
-        proc, mdl, device = _get_dinov2_model(dino_model_id)
+        mid = dino_model_id or os.environ.get("BLENDER_DINO_MODEL", "facebook/dinov2-large")
+        proc, mdl, device = _get_dinov2_model(mid)
         inputs = proc(
             images=[render_img.convert("RGB"), target_img.convert("RGB")],
             return_tensors="pt",
@@ -440,9 +621,19 @@ def evaluate_blender_scene_result(
         r_img_sim, r_ssim, r_edge = compute_image_similarity(img, spec.target_image)
         visual_terms.append(r_img_sim)
         if use_image_embed and os.environ.get("BLENDER_NO_CLIP_EMBED", "0") != "1":
-            clip_img_sim = compute_clip_image_similarity(img, spec.target_image)
-            if clip_img_sim is not None:
-                visual_terms.append(clip_img_sim)
+            siglip_sim = None
+            if os.environ.get("BLENDER_NO_SIGLIP", "0") != "1":
+                siglip_sim = compute_siglip_image_similarity(img, spec.target_image)
+            if siglip_sim is not None:
+                visual_terms.append(siglip_sim)
+            else:
+                clip_img_sim = compute_clip_image_similarity(img, spec.target_image)
+                if clip_img_sim is not None:
+                    visual_terms.append(clip_img_sim)
+            if spec.prompt and os.environ.get("BLENDER_NO_SIGLIP", "0") != "1":
+                chk_s = compute_siglip_checklist_score(img, spec.target_image, spec.prompt)
+                if chk_s is not None:
+                    visual_terms.append(chk_s)
         if use_dinov2 and os.environ.get("BLENDER_NO_DINOV2", "0") != "1" and os.environ.get("BLENDER_NO_CLIP_EMBED", "0") != "1":
             dino_sim = compute_dinov2_similarity(img, spec.target_image)
             if dino_sim is not None:
@@ -455,14 +646,19 @@ def evaluate_blender_scene_result(
             q_iqa = compute_clip_iqa_quality(img, spec.target_image)
             if q_iqa is not None:
                 r_quality = q_iqa
-    if (
-        spec.target_depth_image is not None
-        and scene_res.depth_render_path
-        and Path(scene_res.depth_render_path).exists()
-    ):
-        render_depth_img = Image.open(scene_res.depth_render_path).convert("L")
-        r_depth = compute_depth_similarity(render_depth_img, spec.target_depth_image)
-        visual_terms.append(r_depth)
+    if scene_res.depth_render_path and Path(scene_res.depth_render_path).exists():
+        tgt_depth = spec.target_depth_image
+        if (
+            tgt_depth is None
+            and spec.target_image is not None
+            and os.environ.get("BLENDER_NO_DEPTH_ANYTHING", "0") != "1"
+            and os.environ.get("BLENDER_NO_CLIP_EMBED", "0") != "1"
+        ):
+            tgt_depth = compute_depth_anything_map(spec.target_image)
+        if tgt_depth is not None:
+            render_depth_img = Image.open(scene_res.depth_render_path).convert("L")
+            r_depth = compute_depth_similarity(render_depth_img, tgt_depth)
+            visual_terms.append(r_depth)
     if use_clip and img is not None and spec.prompt:
         clip_s = compute_optional_clip_score(img, spec.prompt)
         if clip_s is not None:
@@ -583,7 +779,12 @@ def trl_grpo_blender_reward_fn(
 
         bpy_code = _extract_python_code(text)
         out_png = tmp_dir / f"rollout_{idx}.png"
-        out_depth_png = tmp_dir / f"rollout_{idx}_depth.png" if target_depth_png_bytes else None
+        need_depth = bool(target_depth_png_bytes) or (
+            bool(target_png_bytes)
+            and os.environ.get("BLENDER_NO_DEPTH_ANYTHING", "0") != "1"
+            and os.environ.get("BLENDER_NO_CLIP_EMBED", "0") != "1"
+        )
+        out_depth_png = tmp_dir / f"rollout_{idx}_depth.png" if need_depth else None
         use_auto_light = (
             bool(auto_light_arg[idx])
             if isinstance(auto_light_arg, (list, tuple)) and idx < len(auto_light_arg)

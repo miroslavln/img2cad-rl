@@ -468,10 +468,12 @@ def main() -> None:
         (out_dir / f"{sid}_script.py").write_text(code, encoding="utf-8")
 
         out_png = out_dir / f"{sid}_render.png"
+        out_depth_png = out_dir / f"{sid}_depth.png"
         t_s = time.perf_counter()
         res = execute_headless_blender(
             code,
             render_out_path=out_png,
+            depth_render_out_path=out_depth_png,
             samples=args.samples,
             resolution=args.resolution,
             auto_light=False,

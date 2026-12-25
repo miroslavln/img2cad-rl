@@ -145,17 +145,20 @@ def _generate_hunyuan3d_glbs(
     all_dets: dict[str, list[dict[str, Any]]],
     glbs_dir: Path,
     paint_textures: bool = True,
+    use_mini: bool = False,
 ) -> dict[str, list[dict[str, Any]]]:
     """Stage 2: Run real Hunyuan3D-2 shape (+ optional PBR texture paint) on every hero crop and save `.glb`s."""
     glbs_dir.mkdir(parents=True, exist_ok=True)
     from hy3dgen.shapegen import Hunyuan3DDiTFlowMatchingPipeline
 
-    print("[Stage 2] Loading Hunyuan3D-2 shape pipeline ...")
+    print(f"[Stage 2] Loading Hunyuan3D-2 shape pipeline (use_mini={use_mini}) ...")
     shape_pipe = None
-    for model_id, sub in (
-        ("tencent/Hunyuan3D-2mini", "hunyuan3d-dit-v2-mini-turbo"),
-        ("tencent/Hunyuan3D-2", "hunyuan3d-dit-v2-0"),
-    ):
+    candidates_order = (
+        (("tencent/Hunyuan3D-2mini", "hunyuan3d-dit-v2-mini-turbo"), ("tencent/Hunyuan3D-2", "hunyuan3d-dit-v2-0"))
+        if use_mini
+        else (("tencent/Hunyuan3D-2", "hunyuan3d-dit-v2-0"), ("tencent/Hunyuan3D-2mini", "hunyuan3d-dit-v2-mini-turbo"))
+    )
+    for model_id, sub in candidates_order:
         try:
             shape_pipe = Hunyuan3DDiTFlowMatchingPipeline.from_pretrained(model_id, subfolder=sub)
             print(f"[Stage 2] Loaded shape pipeline: {model_id} ({sub})")
@@ -323,9 +326,11 @@ def _assemble_and_refine_scenes(
                 raw = _gen(msgs, imgs, temp=temp)
                 code = _extract_python_code(raw)
                 cand_png = out_dir / f"{sid}_t{turn_idx}_c{ci}.png"
+                cand_depth_png = out_dir / f"{sid}_t{turn_idx}_c{ci}_depth.png"
                 res = execute_headless_blender(
                     code,
                     render_out_path=cand_png,
+                    depth_render_out_path=cand_depth_png,
                     samples=samples if turn_idx == turns else max(12, samples // 2),
                     resolution=resolution if turn_idx == turns else 384,
                     auto_light=False,
@@ -347,11 +352,13 @@ def _assemble_and_refine_scenes(
 
         # Final 512px render of the best turn if it was rendered at 384px
         final_png = out_dir / f"{sid}_final_512.png"
+        final_depth_png = out_dir / f"{sid}_final_512_depth.png"
         (out_dir / f"{sid}_best.py").write_text(best_code, encoding="utf-8")
         if best_res is not None and best_res.ok:
             fres = execute_headless_blender(
                 best_code,
                 render_out_path=final_png,
+                depth_render_out_path=final_depth_png,
                 samples=samples,
                 resolution=resolution,
                 auto_light=False,
@@ -411,12 +418,13 @@ def main() -> None:
     parser.add_argument("--samples", type=int, default=24, help="Cycles samples for final 512px render")
     parser.add_argument("--resolution", type=int, default=512, help="Final render resolution")
     parser.add_argument("--no-paint", action="store_true", help="Skip Hunyuan3D-2 PBR texture painting (shape only)")
+    parser.add_argument("--mini", action="store_true", help="Use faster Hunyuan3D-2mini-turbo instead of full Hunyuan3D-2 (2.6B)")
     args = parser.parse_args()
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     all_dets = _detect_hero_objects_vlm(NANO_BANANA_TASKS, crops_dir=out_dir / "crops")
-    all_dets = _generate_hunyuan3d_glbs(all_dets, glbs_dir=out_dir / "glbs", paint_textures=not args.no_paint)
+    all_dets = _generate_hunyuan3d_glbs(all_dets, glbs_dir=out_dir / "glbs", paint_textures=not args.no_paint, use_mini=args.mini)
     _assemble_and_refine_scenes(
         tasks=NANO_BANANA_TASKS,
         all_dets=all_dets,
