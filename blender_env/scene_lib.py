@@ -529,6 +529,7 @@ def add_sphere(
     radius: float = 0.25,
     z_base: float = 0.0,
     mat: Any = None,
+    **_extra: Any,
 ):
     """Add a smooth UV sphere whose bottom rests flush at `z_base`."""
     import bpy
@@ -578,6 +579,42 @@ def add_wall(
     return add_box(name=name, xy=xy, size=(width, thickness, height), z_base=0.0, rot_z_deg=rot_z_deg, mat=mat)
 
 
+def add_curtains(
+    name: str = "WindowCurtains",
+    wall_x: float = -3.1,
+    center_y: float = 0.0,
+    span_y: float = 3.2,
+    height: float = 2.75,
+    inward_sign: float = 1.0,
+    color: tuple[float, float, float] = (0.94, 0.92, 0.88),
+    mat: Any = None,
+) -> None:
+    """Add a curtain rod + pleated floor-to-ceiling sheer linen drapes flanking a side window."""
+    cm = mat or pbr_mat(f"{name}_Mat", color=color, roughness=0.82, polyhaven_tex="fabric_pattern_07", uv_scale=3.0, tint_strength=0.65)
+    rod_m = pbr_mat(f"{name}_RodMat", color=(0.14, 0.13, 0.12), metallic=0.85, roughness=0.30)
+    cx = wall_x + inward_sign * 0.14
+    # Horizontal curtain rod spanning slightly past window edges
+    add_box(f"{name}_Rod", xy=(cx, center_y), size=(0.025, span_y + 0.55, 0.025), z_base=height - 0.12, mat=rod_m, bevel=0.004)
+    # Two pleated side panels (5 soft vertical folds each) hanging flush from rod to floor
+    panel_w = 0.52
+    folds = 5
+    fold_y = panel_w / folds
+    for tag, side_sgn in (("Back", 1.0), ("Front", -1.0)):
+        base_y = center_y + side_sgn * (0.5 * span_y - 0.15)
+        for fi in range(folds):
+            fy = base_y + side_sgn * (fi - 1.5) * fold_y
+            fx = cx + inward_sign * (0.025 if fi % 2 == 0 else -0.015)
+            add_cyl(
+                f"{name}_{tag}Fold{fi}",
+                xy=(fx, fy),
+                radius=0.055,
+                height=height - 0.14,
+                z_base=0.02,
+                vertices=16,
+                mat=cm,
+            )
+
+
 def add_room(
     width: float = 6.4,
     depth: float = 5.6,
@@ -589,9 +626,12 @@ def add_room(
     window_side: str = "right",
     window_light_energy: float = 220.0,
     window_color: tuple[float, float, float] = (1.0, 0.96, 0.90),
+    window_style: str = "modern",
+    curtains: bool = False,
+    curtain_color: tuple[float, float, float] = (0.94, 0.92, 0.88),
     ceiling_spots: int = 0,
 ) -> None:
-    """Build an enclosed architectural room (floor, 3 walls + ceiling, baseboards, and soft window portal light)."""
+    """Build an enclosed architectural room (floor, 3 walls + ceiling, baseboards, sunlit window + optional drapes)."""
     import bpy
 
     half_w = 0.5 * width
@@ -613,29 +653,58 @@ def add_room(
     side_cy = back_y - 0.5 * depth
 
     def _build_window_wall(side_tag: str, wall_x: float, light_x_offset: float, rot_y_deg: float) -> None:
-        add_box(f"RoomWall{side_tag}Sill", xy=(wall_x, side_cy), size=(thick, depth, 0.55), z_base=0.0, mat=wm)
-        add_box(f"RoomWall{side_tag}Header", xy=(wall_x, side_cy), size=(thick, depth, 0.45), z_base=height - 0.45, mat=wm)
-        add_box(f"RoomWall{side_tag}BackPier", xy=(wall_x, back_y - 0.55), size=(thick, 1.1, height - 1.0), z_base=0.55, mat=wm)
-        add_box(f"RoomWall{side_tag}FrontPier", xy=(wall_x, back_y - depth + 0.55), size=(thick, 1.1, height - 1.0), z_base=0.55, mat=wm)
+        sill_h = 0.25 if window_style == "factory" else 0.50
+        head_h = 0.35 if window_style == "factory" else 0.42
+        win_h = max(0.9, height - sill_h - head_h)
+        win_span = max(1.0, depth - 2.0)
+        add_box(f"RoomWall{side_tag}Sill", xy=(wall_x, side_cy), size=(thick, depth, sill_h), z_base=0.0, mat=wm)
+        add_box(f"RoomWall{side_tag}Header", xy=(wall_x, side_cy), size=(thick, depth, head_h), z_base=height - head_h, mat=wm)
+        add_box(f"RoomWall{side_tag}BackPier", xy=(wall_x, back_y - 0.50), size=(thick, 1.0, win_h), z_base=sill_h, mat=wm)
+        add_box(f"RoomWall{side_tag}FrontPier", xy=(wall_x, back_y - depth + 0.50), size=(thick, 1.0, win_h), z_base=sill_h, mat=wm)
 
-        frame_m = pbr_mat("WindowFrameMat", color=(0.12, 0.12, 0.13), metallic=0.75, roughness=0.35)
-        win_span = max(0.8, depth - 2.2)
-        win_h = max(0.8, height - 1.0)
-        add_box(f"RoomWindowFrameBottom{side_tag}", xy=(wall_x, side_cy), size=(thick + 0.02, win_span, 0.05), z_base=0.55, mat=frame_m)
-        add_box(f"RoomWindowFrameTop{side_tag}", xy=(wall_x, side_cy), size=(thick + 0.02, win_span, 0.05), z_base=height - 0.50, mat=frame_m)
-        add_box(f"RoomWindowMullion{side_tag}", xy=(wall_x, side_cy), size=(thick + 0.01, 0.04, win_h), z_base=0.55, mat=frame_m)
+        frame_m = pbr_mat("WindowFrameMat", color=(0.10, 0.10, 0.11), metallic=0.80, roughness=0.30)
+        add_box(f"RoomWindowFrameBottom{side_tag}", xy=(wall_x, side_cy), size=(thick + 0.02, win_span, 0.05), z_base=sill_h, mat=frame_m)
+        add_box(f"RoomWindowFrameTop{side_tag}", xy=(wall_x, side_cy), size=(thick + 0.02, win_span, 0.05), z_base=sill_h + win_h - 0.05, mat=frame_m)
+
+        # Sunlit frosted-daylight exterior backing pane so windows ALWAYS glow bright instead of a black void
+        sky_m = pbr_mat(f"WindowSkyPaneMat{side_tag}", color=window_color, roughness=0.95, emission_strength=3.4)
+        pane_x = wall_x - (0.11 if light_x_offset > 0 else -0.11)
+        add_box(f"RoomWindowSkyPane{side_tag}", xy=(pane_x, side_cy), size=(0.02, win_span + 0.06, win_h + 0.04), z_base=sill_h, mat=sky_m)
+
+        # Window mullions: single center bar ("modern") or full steel grid ("factory")
+        if window_style == "factory":
+            for mi in range(3):
+                my = side_cy + (mi - 1) * (win_span / 3.2)
+                add_box(f"RoomWindowVMullion{side_tag}_{mi}", xy=(wall_x, my), size=(thick + 0.01, 0.032, win_h), z_base=sill_h, mat=frame_m)
+            for hi in range(1, 4):
+                hz = sill_h + hi * (win_h / 4.0)
+                add_box(f"RoomWindowHMullion{side_tag}_{hi}", xy=(wall_x, side_cy), size=(thick + 0.01, win_span, 0.030), z_base=hz, mat=frame_m)
+        else:
+            add_box(f"RoomWindowMullion{side_tag}", xy=(wall_x, side_cy), size=(thick + 0.01, 0.04, win_h), z_base=sill_h, mat=frame_m)
+
+        if curtains:
+            inward = 1.0 if light_x_offset > 0 else -1.0
+            add_curtains(
+                name=f"RoomCurtains{side_tag}",
+                wall_x=wall_x,
+                center_y=side_cy,
+                span_y=win_span,
+                height=height - 0.15,
+                inward_sign=inward,
+                color=curtain_color,
+            )
 
         ld = bpy.data.lights.new(f"WindowDaylight{side_tag}", type="AREA")
         ld.shape = "RECTANGLE"
-        ld.size = max(1.6, depth - 2.4)
-        ld.size_y = max(1.6, height - 1.1)
+        ld.size = max(1.6, depth - 2.2)
+        ld.size_y = max(1.6, win_h - 0.1)
         ld.energy = window_light_energy
         ld.color = window_color
         if hasattr(ld, "spread"):
-            ld.spread = math.radians(85.0)
+            ld.spread = math.radians(88.0)
         lo = bpy.data.objects.new(f"WindowDaylight{side_tag}", ld)
         bpy.context.scene.collection.objects.link(lo)
-        lo.location = (wall_x + light_x_offset, side_cy + 0.15, 0.55 + 0.5 * (height - 1.0))
+        lo.location = (wall_x + light_x_offset, side_cy + 0.10, sill_h + 0.5 * win_h)
         lo.rotation_euler = (0.0, math.radians(rot_y_deg), 0.0)
 
     if window_side == "left":
@@ -1281,6 +1350,7 @@ def place_asset(
     tint_strength: float = 0.65,
     resolution: str = "1k",
     fallback_fn: Optional[Callable[[], Any]] = None,
+    **_extra: Any,
 ):
     """High-level semantic wrapper around `place_polyhaven_model` (e.g. `sl.place_asset('dining_chair', ...)`)."""
     return place_polyhaven_model(

@@ -1,0 +1,434 @@
+"""Phase 7 Proof-of-Concept: Real Hunyuan3D-2 Crop-to-3D + Sunlit Windows/Drapes + VLM Scene Assembly.
+
+3-Stage VRAM-isolated pipeline for all 12 Nano Banana v2 evaluation photos:
+  Stage 1 (Qwen2.5-VL-7B): Detect 2-4 hero furniture/prop objects (`bbox_2d` in 0..1000) + crop + `rembg` RGBA cutout.
+  Stage 2 (Hunyuan3D-2):   Generate real textured `.glb` 3D meshes from every cutout (shape + PBR texture paint, cached on SSD).
+  Stage 3 (Phase 6 VLM):   Assemble the complete Blender 4.2 AgX Cycles scene using the exact Hunyuan3D-2 `.glb` paths
+                           (`sl.place_glb(...)`) + sunlit windows/drapes (`sl.add_room(..., curtains=True, window_style=...)`),
+                           with 3-turn crash-recovery & visual-diff refinement (`temperature=0.80`), then render at 512px!
+"""
+
+from __future__ import annotations
+
+import argparse
+import gc
+import json
+from pathlib import Path
+import re
+import time
+from typing import Any, Optional
+
+from PIL import Image
+import torch
+
+from blender_env.dataset import BLENDER_SYSTEM_PROMPT
+from blender_env.headless_blender import execute_headless_blender
+from blender_env.refiner import build_critique_prompt, make_side_by_side_image
+from blender_env.reward import BlenderSceneSpec, _extract_python_code, evaluate_blender_scene_result
+from run_nano_banana_eval import EVAL_DIR, NANO_BANANA_TASKS, save_contact_sheet
+
+_JSON_ARRAY_RE = re.compile(r"\[.*\]", re.DOTALL)
+
+
+def _free_gpu() -> None:
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
+def _detect_hero_objects_vlm(
+    tasks: list[dict[str, Any]],
+    crops_dir: Path,
+    model_id: str = "unsloth/Qwen2.5-VL-7B-Instruct-bnb-4bit",
+) -> dict[str, list[dict[str, Any]]]:
+    """Stage 1: Use Qwen2.5-VL to detect 2-4 hero furniture/prop bounding boxes per photo and save RGBA cutouts."""
+    from unsloth import FastVisionModel
+
+    crops_dir.mkdir(parents=True, exist_ok=True)
+    cache_json = crops_dir / "_detections.json"
+    if cache_json.exists():
+        print(f"[Stage 1] Loaded cached detections from {cache_json}")
+        return json.loads(cache_json.read_text(encoding="utf-8"))
+
+    rembg_remove = None
+    try:
+        from rembg import remove as _rm
+
+        rembg_remove = _rm
+    except Exception:
+        print("[Stage 1] Warning: `rembg` not installed; saving RGB crops directly.")
+
+    print(f"[Stage 1] Loading {model_id} for hero object 2D bounding-box detection ...")
+    model, processor = FastVisionModel.from_pretrained(model_name=model_id, load_in_4bit=True)
+    FastVisionModel.for_inference(model)
+    device = next(model.parameters()).device
+
+    det_prompt = (
+        "Identify the 2 to 4 most prominent freestanding furniture, sculpture, lamp, or plant objects in this photo "
+        "(do NOT include floors, walls, ceilings, or windows). "
+        "Return ONLY a JSON array where each item has:\n"
+        '  {"label": "short_snake_case_name", "bbox_2d": [x1, y1, x2, y2], "est_height_m": 0.85}\n'
+        "where bbox_2d coordinates are integers in [0, 1000] (x1,y1=top-left, x2,y2=bottom-right)."
+    )
+
+    all_dets: dict[str, list[dict[str, Any]]] = {}
+    for task in tasks:
+        sid = task["scene_id"]
+        img_path = EVAL_DIR / task["image"]
+        im = Image.open(img_path).convert("RGB")
+        w, h = im.size
+
+        msgs = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image"},
+                    {"type": "text", "text": f"Scene description: {task['prompt']}\n\n{det_prompt}"},
+                ],
+            }
+        ]
+        prompt_str = processor.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+        inputs = processor(text=[prompt_str], images=[im], return_tensors="pt")
+        inputs = {k: (v.to(device) if hasattr(v, "to") else v) for k, v in inputs.items()}
+        with torch.inference_mode():
+            out_ids = model.generate(**inputs, max_new_tokens=384, do_sample=False)
+        raw = processor.decode(out_ids[0, inputs["input_ids"].shape[1] :], skip_special_tokens=True)
+
+        parsed: list[dict[str, Any]] = []
+        m = _JSON_ARRAY_RE.search(raw)
+        if m:
+            try:
+                parsed = json.loads(m.group(0))
+            except Exception:
+                parsed = []
+
+        scene_objs: list[dict[str, Any]] = []
+        for idx, item in enumerate(parsed[:4]):
+            bbox = item.get("bbox_2d")
+            if not isinstance(bbox, list) or len(bbox) != 4:
+                continue
+            x1, y1, x2, y2 = [float(v) for v in bbox]
+            # Convert 0..1000 -> pixel coords with 6% padding
+            px1 = max(0, int((x1 / 1000.0 - 0.03) * w))
+            py1 = max(0, int((y1 / 1000.0 - 0.03) * h))
+            px2 = min(w, int((x2 / 1000.0 + 0.03) * w))
+            py2 = min(h, int((y2 / 1000.0 + 0.03) * h))
+            if (px2 - px1) < 32 or (py2 - py1) < 32:
+                continue
+            crop = im.crop((px1, py1, px2, py2))
+            if rembg_remove is not None:
+                try:
+                    crop = rembg_remove(crop).convert("RGBA")
+                except Exception:
+                    crop = crop.convert("RGBA")
+            label = re.sub(r"[^a-zA-Z0-9_]+", "_", str(item.get("label", f"obj_{idx}"))).strip("_") or f"obj_{idx}"
+            crop_p = crops_dir / f"{sid}_{idx}_{label}.png"
+            crop.save(crop_p)
+            scene_objs.append(
+                {
+                    "label": label,
+                    "bbox_2d": [int(x1), int(y1), int(x2), int(y2)],
+                    "est_height_m": round(float(item.get("est_height_m", 0.85)), 2),
+                    "crop_path": str(crop_p),
+                }
+            )
+        print(f"  [Detect] {sid:<26} -> {len(scene_objs)} hero crops: {[o['label'] for o in scene_objs]}")
+        all_dets[sid] = scene_objs
+
+    cache_json.write_text(json.dumps(all_dets, indent=2), encoding="utf-8")
+    del model, processor
+    _free_gpu()
+    return all_dets
+
+
+def _generate_hunyuan3d_glbs(
+    all_dets: dict[str, list[dict[str, Any]]],
+    glbs_dir: Path,
+    paint_textures: bool = True,
+) -> dict[str, list[dict[str, Any]]]:
+    """Stage 2: Run real Hunyuan3D-2 shape (+ optional PBR texture paint) on every hero crop and save `.glb`s."""
+    glbs_dir.mkdir(parents=True, exist_ok=True)
+    from hy3dgen.shapegen import Hunyuan3DDiTFlowMatchingPipeline
+
+    print("[Stage 2] Loading Hunyuan3D-2 shape pipeline ...")
+    shape_pipe = None
+    for model_id, sub in (
+        ("tencent/Hunyuan3D-2mini", "hunyuan3d-dit-v2-mini-turbo"),
+        ("tencent/Hunyuan3D-2", "hunyuan3d-dit-v2-0"),
+    ):
+        try:
+            shape_pipe = Hunyuan3DDiTFlowMatchingPipeline.from_pretrained(model_id, subfolder=sub)
+            print(f"[Stage 2] Loaded shape pipeline: {model_id} ({sub})")
+            break
+        except Exception as exc:
+            print(f"[Stage 2] Fallback from {model_id}/{sub}: {exc}")
+    if shape_pipe is None:
+        shape_pipe = Hunyuan3DDiTFlowMatchingPipeline.from_pretrained("tencent/Hunyuan3D-2")
+
+    paint_pipe = None
+    if paint_textures:
+        try:
+            from hy3dgen.texgen import Hunyuan3DPaintPipeline
+
+            paint_pipe = Hunyuan3DPaintPipeline.from_pretrained("tencent/Hunyuan3D-2")
+            print("[Stage 2] Loaded Hunyuan3DPaintPipeline (PBR texture painting enabled!)")
+        except Exception as exc:
+            print(f"[Stage 2] Paint pipeline unavailable ({exc}); exporting untextured high-detail meshes.")
+
+    total_ok = 0
+    for sid, objs in all_dets.items():
+        for idx, obj in enumerate(objs):
+            glb_path = glbs_dir / f"{sid}_{idx}_{obj['label']}.glb"
+            if glb_path.exists() and glb_path.stat().st_size > 1024:
+                obj["glb_path"] = str(glb_path)
+                total_ok += 1
+                continue
+            crop_p = Path(obj["crop_path"])
+            if not crop_p.exists():
+                continue
+            t0 = time.perf_counter()
+            try:
+                cond_im = Image.open(crop_p).convert("RGBA")
+                mesh = shape_pipe(image=cond_im, num_inference_steps=20)[0]
+                if paint_pipe is not None:
+                    try:
+                        mesh = paint_pipe(mesh, image=cond_im)
+                    except Exception as pexc:
+                        print(f"    [Paint warn] {sid}/{obj['label']}: {pexc}")
+                mesh.export(str(glb_path))
+                obj["glb_path"] = str(glb_path)
+                total_ok += 1
+                print(f"  [Hunyuan3D-2] {sid}/{obj['label']:<20} -> {glb_path.name} ({glb_path.stat().st_size//1024} KB, {time.perf_counter()-t0:.1f}s)")
+            except Exception as exc:
+                print(f"  [Hunyuan3D-2 FAIL] {sid}/{obj['label']}: {exc}")
+
+    print(f"[Stage 2] Generated {total_ok} textured Hunyuan3D-2 `.glb` hero assets.")
+    del shape_pipe, paint_pipe
+    _free_gpu()
+    return all_dets
+
+
+def _assemble_and_refine_scenes(
+    tasks: list[dict[str, Any]],
+    all_dets: dict[str, list[dict[str, Any]]],
+    adapter_dir: str,
+    out_dir: Path,
+    turns: int = 3,
+    candidates: int = 2,
+    temperature: float = 0.80,
+    samples: int = 24,
+    resolution: int = 512,
+) -> dict[str, Any]:
+    """Stage 3: Use Phase 6 VLM to assemble every scene with Hunyuan3D-2 `.glb` assets + sunlit windows/drapes + refinement."""
+    from unsloth import FastVisionModel
+
+    print(f"[Stage 3] Loading VLM adapter {adapter_dir} for Hunyuan3D-2 scene assembly ...")
+    model, processor = FastVisionModel.from_pretrained(model_name=adapter_dir, load_in_4bit=True)
+    FastVisionModel.for_inference(model)
+    if hasattr(processor, "image_processor") and hasattr(processor.image_processor, "size"):
+        processor.image_processor.size["shortest_edge"] = 256 * 256
+        processor.image_processor.size["longest_edge"] = 384 * 384
+    device = next(model.parameters()).device
+
+    def _gen(messages: list[dict[str, Any]], images: list[Image.Image], temp: float = 0.0) -> str:
+        prompt_str = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+        inputs = processor(text=[prompt_str], images=images, return_tensors="pt")
+        inputs = {k: (v.to(device) if hasattr(v, "to") else v) for k, v in inputs.items()}
+        kwargs: dict[str, Any] = {"max_new_tokens": 896}
+        if temp > 0.0:
+            kwargs.update({"do_sample": True, "temperature": temp, "top_p": 0.92})
+        else:
+            kwargs["do_sample"] = False
+        with torch.inference_mode():
+            out_ids = model.generate(**inputs, **kwargs)
+        return processor.decode(out_ids[0, inputs["input_ids"].shape[1] :], skip_special_tokens=True)
+
+    sheet_rows: list[tuple[str, str, Path, Optional[Path]]] = []
+    report_items: list[dict[str, Any]] = []
+    t_start = time.perf_counter()
+
+    for task in tasks:
+        sid = task["scene_id"]
+        tgt_p = EVAL_DIR / task["image"]
+        tgt_im = Image.open(tgt_p).convert("RGB")
+        spec = BlenderSceneSpec(
+            prompt=task["prompt"],
+            min_objects=task["min_objects"],
+            min_materials=task["min_materials"],
+            required_keywords=tuple(task["required_keywords"]),
+            target_image=tgt_im,
+        )
+
+        glbs = [o for o in all_dets.get(sid, []) if o.get("glb_path") and Path(o["glb_path"]).exists()]
+        if glbs:
+            glb_lines = "\n".join(
+                f'  - {o["label"]}: `sl.place_glb("{o["glb_path"]}", name="{o["label"].title()}", xy=(x, y), z_base=0.0, target_height={o["est_height_m"]}, rot_z_deg=0)` (bbox_2d={o["bbox_2d"]})'
+                for o in glbs
+            )
+            glb_block = (
+                "\n\nPre-generated Hunyuan3D-2 hero `.glb` meshes cropped directly from the target photo "
+                "(USE THESE via `sl.place_glb(...)` instead of generic Poly Haven furniture!):\n"
+                + glb_lines
+            )
+        else:
+            glb_block = ""
+
+        arch_hint = (
+            "\nArchitectural tips: For indoor rooms with windows, use `sl.add_room(..., window_side='left' or 'right', "
+            "curtains=True if drapes are visible, window_style='factory' for steel grid windows)` so sunlit windows and drapes match the photo."
+        )
+
+        best_score = -1.0
+        best_code = ""
+        best_res = None
+        best_rb = None
+        best_png: Optional[Path] = None
+        best_render_img: Optional[Image.Image] = None
+
+        print(f"\n=== Assembling {sid} ({len(glbs)} Hunyuan3D-2 GLBs) ===")
+        for turn_idx in range(1, turns + 1):
+            if turn_idx == 1 or best_res is None or best_rb is None:
+                user_text = (
+                    f"Instruction: {task['prompt']}{glb_block}{arch_hint}\n\n"
+                    "Reconstruct the 3D Blender scene shown in the target image using `scene_lib` (`import scene_lib as sl`). "
+                    "Place the pre-generated Hunyuan3D-2 `.glb` hero assets accurately with zero collisions, matching camera, room walls/floor, sunlit windows/drapes, and lighting. "
+                    "Output ONLY one executable ```python ... ``` block."
+                )
+                msgs = [
+                    {"role": "system", "content": [{"type": "text", "text": BLENDER_SYSTEM_PROMPT}]},
+                    {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": user_text}]},
+                ]
+                imgs = [tgt_im]
+                k_cands = 1
+                temp = 0.0
+            else:
+                critique = build_critique_prompt(
+                    task["prompt"] + glb_block,
+                    best_code,
+                    best_res,
+                    best_rb,
+                    target_img=tgt_im,
+                    prev_render_img=best_render_img,
+                )
+                comp_img = make_side_by_side_image(tgt_im, best_render_img) if best_render_img is not None else tgt_im
+                msgs = [
+                    {"role": "system", "content": [{"type": "text", "text": BLENDER_SYSTEM_PROMPT}]},
+                    {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": critique}]},
+                ]
+                imgs = [comp_img]
+                k_cands = max(1, candidates)
+                temp = temperature
+
+            for ci in range(k_cands):
+                raw = _gen(msgs, imgs, temp=temp)
+                code = _extract_python_code(raw)
+                cand_png = out_dir / f"{sid}_t{turn_idx}_c{ci}.png"
+                res = execute_headless_blender(
+                    code,
+                    render_out_path=cand_png,
+                    samples=samples if turn_idx == turns else max(12, samples // 2),
+                    resolution=resolution if turn_idx == turns else 384,
+                    auto_light=False,
+                    timeout_s=90.0,
+                )
+                rb = evaluate_blender_scene_result(res, spec=spec, use_image_embed=True, use_dinov2=True)
+                print(
+                    f"  T{turn_idx}.c{ci}: ok={res.ok} | R={rb.total:.4f} "
+                    f"(phys={rb.r_physics:.2f} cam={rb.r_camera_light:.2f} vis={rb.r_visual:.3f})"
+                    + (f" ERR={res.error[:70]}" if not res.ok and res.error else "")
+                )
+                if rb.total > best_score or best_res is None:
+                    best_score = rb.total
+                    best_code = code
+                    best_res = res
+                    best_rb = rb
+                    best_png = cand_png if res.ok and cand_png.exists() else None
+                    best_render_img = Image.open(cand_png).convert("RGB") if best_png else None
+
+        # Final 512px render of the best turn if it was rendered at 384px
+        final_png = out_dir / f"{sid}_final_512.png"
+        (out_dir / f"{sid}_best.py").write_text(best_code, encoding="utf-8")
+        if best_res is not None and best_res.ok:
+            fres = execute_headless_blender(
+                best_code,
+                render_out_path=final_png,
+                samples=samples,
+                resolution=resolution,
+                auto_light=False,
+                timeout_s=90.0,
+            )
+            if fres.ok and final_png.exists():
+                best_res = fres
+                best_rb = evaluate_blender_scene_result(fres, spec=spec, use_image_embed=True, use_dinov2=True)
+                best_png = final_png
+
+        assert best_res is not None and best_rb is not None
+        sub = f"R={best_rb.total:.3f} | phys={best_rb.r_physics:.2f} cam={best_rb.r_camera_light:.2f} vis={best_rb.r_visual:.2f}"
+        sheet_rows.append((sid, sub, tgt_p, best_png))
+        report_items.append(
+            {
+                "scene_id": sid,
+                "split": task.get("split", "in_domain"),
+                "num_hunyuan_glbs": len(glbs),
+                "ok": best_res.ok,
+                "error": best_res.error,
+                "render_image": str(best_png) if best_png else None,
+                "reward": best_rb.to_dict(),
+            }
+        )
+
+    sheet_path = out_dir / "hunyuan3d_contact_sheet.png"
+    save_contact_sheet(sheet_rows, sheet_path)
+    in_items = [x for x in report_items if x["split"] == "in_domain"]
+    ood_items = [x for x in report_items if x["split"] == "out_of_domain"]
+    summary = {
+        "adapter": adapter_dir,
+        "total_runtime_s": round(time.perf_counter() - t_start, 2),
+        "num_scenes": len(report_items),
+        "mean_reward": round(sum(x["reward"]["total"] for x in report_items) / len(report_items), 4),
+        "in_domain_mean_reward": round(sum(x["reward"]["total"] for x in in_items) / len(in_items), 4),
+        "out_of_domain_mean_reward": round(sum(x["reward"]["total"] for x in ood_items) / len(ood_items), 4),
+        "compile_rate": round(sum(1.0 for x in report_items if x["ok"]) / len(report_items), 4),
+        "contact_sheet": str(sheet_path),
+        "items": report_items,
+    }
+    (out_dir / "hunyuan3d_report.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    print(
+        f"\n[Hunyuan3D-2 Summary] Mean R={summary['mean_reward']:.4f} "
+        f"(In-Domain 4: {summary['in_domain_mean_reward']:.4f} | OOD 8: {summary['out_of_domain_mean_reward']:.4f}) | "
+        f"Compile: {summary['compile_rate']:.0%}"
+    )
+    return summary
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Run 12-scene Hunyuan3D-2 crop-to-3D + VLM scene assembly eval")
+    parser.add_argument("--adapter", required=True, help="Trained Phase 6 LoRA adapter directory (or base VLM)")
+    parser.add_argument("--out-dir", default="outputs/phase7_hunyuan3d_eval", help="Output directory")
+    parser.add_argument("--turns", type=int, default=3, help="Refinement turns per scene")
+    parser.add_argument("--candidates", type=int, default=2, help="Best-of-K candidates on Turns 2..K")
+    parser.add_argument("--temperature", type=float, default=0.80, help="Sampling temperature on Turns 2..K")
+    parser.add_argument("--samples", type=int, default=24, help="Cycles samples for final 512px render")
+    parser.add_argument("--resolution", type=int, default=512, help="Final render resolution")
+    parser.add_argument("--no-paint", action="store_true", help="Skip Hunyuan3D-2 PBR texture painting (shape only)")
+    args = parser.parse_args()
+
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    all_dets = _detect_hero_objects_vlm(NANO_BANANA_TASKS, crops_dir=out_dir / "crops")
+    all_dets = _generate_hunyuan3d_glbs(all_dets, glbs_dir=out_dir / "glbs", paint_textures=not args.no_paint)
+    _assemble_and_refine_scenes(
+        tasks=NANO_BANANA_TASKS,
+        all_dets=all_dets,
+        adapter_dir=args.adapter,
+        out_dir=out_dir,
+        turns=args.turns,
+        candidates=args.candidates,
+        temperature=args.temperature,
+        samples=args.samples,
+        resolution=args.resolution,
+    )
+
+
+if __name__ == "__main__":
+    main()

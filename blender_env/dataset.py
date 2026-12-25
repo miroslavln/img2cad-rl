@@ -29,8 +29,10 @@ Available `scene_lib` (`sl`) API:
 - PBR Materials:
   - `sl.pbr_mat(name, color=(r, g, b), metallic=0.0, roughness=0.45, polyhaven_tex=None, uv_scale=1.0, tint_strength=0.35)`
   - Textures: "patterned_slate_tiles", "monastery_stone_floor", "plastered_wall", "grey_plaster", "clay_plaster", "wood_floor", "wood_floor_deck", "concrete_floor_02", "granite_tile", "marble_01", "terracotta_floor_tiles", "brick_4", "fabric_pattern_07", "fabric_leather_01"
-- Enclosed Rooms, Sculpted CC0 Poly Haven 3D Assets & Grounded Geometry:
-  - `sl.add_room(width=6.2, depth=5.6, height=3.1, floor_mat=..., wall_mat=..., window_side="right"|"left"|"none", window_light_energy=280.0, ceiling_spots=0)`
+- Enclosed Rooms, Sunlit Windows/Drapes, Sculpted 3D Assets & Grounded Geometry:
+  - `sl.add_room(width=6.2, depth=5.6, height=3.1, floor_mat=..., wall_mat=..., window_side="right", window_light_energy=280.0, window_style="modern", curtains=False, ceiling_spots=0)`
+    (`window_side` is a single string: `"right"`, `"left"`, or `"none"`; `window_style` is `"modern"` or `"factory"`; set `curtains=True` for sheer drapes!)
+  - `obj = sl.place_glb(glb_path, name=..., xy=(x, y), z_base=0.0, target_height=..., rot_z_deg=0.0)` (place a custom Hunyuan3D-2 generated `.glb` hero mesh!)
   - `obj = sl.place_asset(asset_id, name=..., xy=(x, y), z_base=0.0, target_height=..., rot_z_deg=0.0, tint_color=None, tint_strength=0.75)`
     (Models: "WoodenTable_01", "round_wooden_table_01", "CoffeeTable_01", "industrial_coffee_table", "metal_office_desk", "ClassicNightstand_01", "GreenChair_01", "dining_chair_02", "ArmChair_01", "bar_chair_round_01", "painted_wooden_bench", "sofa_02", "sofa_03", "Shelf_01", "modern_wooden_cabinet", "desk_lamp_arm_01", "brass_vase_03", "ceramic_vase_01", "potted_plant_01", "potted_plant_02", "calathea_orbifolia_01", "fern_02", "planter_box_01", "Lantern_01")
   - `obj = sl.generate_asset(prompt, name=..., xy=(x, y), z_base=0.0, target_height=..., fallback_asset=...)` (Mode B: Hunyuan3D-2 bespoke hero mesh with Poly Haven fallback)

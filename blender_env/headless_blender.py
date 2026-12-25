@@ -271,7 +271,7 @@ _BLENDER_HARNESS_TEMPLATE = textwrap.dedent(
             )
             lname = obj.name.lower()
             is_structural.append(
-                any(tag in lname for tag in ("floor", "ground", "wall", "ceiling", "room", "baseboard", "rug", "window", "art", "pendant", "chandelier"))
+                any(tag in lname for tag in ("floor", "ground", "wall", "ceiling", "room", "baseboard", "rug", "window", "art", "pendant", "chandelier", "curtain", "drape", "pane"))
             )
 
             bm = bmesh.new()
