@@ -295,7 +295,7 @@ def _assemble_and_refine_scenes(
         prompt_str = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
         inputs = processor(text=[prompt_str], images=images, return_tensors="pt")
         inputs = {k: (v.to(device) if hasattr(v, "to") else v) for k, v in inputs.items()}
-        kwargs: dict[str, Any] = {"max_new_tokens": 896}
+        kwargs: dict[str, Any] = {"max_new_tokens": 1024}
         if temp > 0.0:
             kwargs.update({"do_sample": True, "temperature": temp, "top_p": 0.92})
         else:
@@ -348,6 +348,8 @@ def _assemble_and_refine_scenes(
         best_rb = None
         best_png: Optional[Path] = None
         best_render_img: Optional[Image.Image] = None
+        turn1_score = 0.0
+        best_turn = 1
 
         print(f"\n=== Assembling {sid} ({len(glbs)} Hunyuan3D-2 GLBs) ===")
         for turn_idx in range(1, turns + 1):
@@ -403,8 +405,11 @@ def _assemble_and_refine_scenes(
                     f"(phys={rb.r_physics:.2f} cam={rb.r_camera_light:.2f} vis={rb.r_visual:.3f})"
                     + (f" ERR={res.error[:70]}" if not res.ok and res.error else "")
                 )
+                if turn_idx == 1 and ci == 0:
+                    turn1_score = rb.total
                 if rb.total > best_score or best_res is None:
                     best_score = rb.total
+                    best_turn = turn_idx
                     best_code = code
                     best_res = res
                     best_rb = rb
@@ -440,6 +445,9 @@ def _assemble_and_refine_scenes(
                 "num_hunyuan_glbs": len(glbs),
                 "ok": best_res.ok,
                 "error": best_res.error,
+                "turn1_reward": round(turn1_score, 4),
+                "best_turn": best_turn,
+                "refinement_delta": round(best_rb.total - turn1_score, 4),
                 "render_image": str(best_png) if best_png else None,
                 "reward": best_rb.to_dict(),
             }
@@ -454,6 +462,8 @@ def _assemble_and_refine_scenes(
         "total_runtime_s": round(time.perf_counter() - t_start, 2),
         "num_scenes": len(report_items),
         "mean_reward": round(sum(x["reward"]["total"] for x in report_items) / len(report_items), 4),
+        "mean_turn1_reward": round(sum(x["turn1_reward"] for x in report_items) / len(report_items), 4),
+        "mean_refinement_delta": round(sum(x["refinement_delta"] for x in report_items) / len(report_items), 4),
         "in_domain_mean_reward": round(sum(x["reward"]["total"] for x in in_items) / len(in_items), 4),
         "out_of_domain_mean_reward": round(sum(x["reward"]["total"] for x in ood_items) / len(ood_items), 4),
         "compile_rate": round(sum(1.0 for x in report_items if x["ok"]) / len(report_items), 4),
