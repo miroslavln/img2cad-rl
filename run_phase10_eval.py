@@ -28,7 +28,12 @@ from blender_env.scene_graph_tools import (
     run_atomic_agent_episode,
 )
 from blender_env.vision_priors import MetricDepthPriorExtractor
-from run_hunyuan_scene_eval import _detect_hero_objects_vlm, _free_gpu, _generate_hunyuan3d_glbs
+from run_hunyuan_scene_eval import (
+    _detect_hero_objects_vlm,
+    _free_gpu,
+    _generate_hunyuan3d_glbs,
+    calibrate_glb_yaws_with_blender,
+)
 from run_nano_banana_eval import EVAL_DIR, NANO_BANANA_TASKS, save_contact_sheet
 
 
@@ -55,6 +60,7 @@ def evaluate_phase10_benchmark(
     else:
         all_dets = _detect_hero_objects_vlm(NANO_BANANA_TASKS, crops_dir=cache_root / "crops")
         all_dets = _generate_hunyuan3d_glbs(all_dets, glbs_dir=cache_root / "glbs", paint_textures=True, use_mini=False)
+        all_dets = calibrate_glb_yaws_with_blender(all_dets, glbs_dir=cache_root / "glbs")
 
     # 2. Extract Metric 3D Priors (`Depth-Anything-V2-Metric`) for all 12 photos, then unload from VRAM
     prior_extractor = MetricDepthPriorExtractor(mock_mode=mock_hunyuan)

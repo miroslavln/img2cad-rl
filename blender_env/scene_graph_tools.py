@@ -281,29 +281,37 @@ class DeclarativeSceneGraph:
     objects: dict[str, dict[str, Any]] = field(default_factory=dict)
     glb_registry: dict[str, str] = field(default_factory=dict)
     glb_entries: list[dict[str, Any]] = field(default_factory=list)
+    prior_floor_rgb: Optional[tuple[float, float, float]] = None
+    prior_wall_rgb: Optional[tuple[float, float, float]] = None
+    auto_resolve_collisions: bool = True
 
-    def _match_registered_glb(self, obj_name: str, source_str: str, cur_kind: str) -> Optional[str]:
-        """Fuzzy-match an object against the scene's bespoke PBR-painted Hunyuan3D-2 `.glb` assets."""
+    def _match_registered_glb_entry(self, obj_name: str, source_str: str, cur_kind: str) -> Optional[dict[str, Any]]:
+        """Fuzzy-match an object against the scene's bespoke PBR-painted Hunyuan3D-2 `.glb` entries."""
         if cur_kind in ("rug", "wall_art", "pendant_lamp", "arch"):
             return None
         if source_str.endswith(".glb") and Path(source_str).exists():
-            return source_str
+            for e in self.glb_entries:
+                if str(e.get("glb_path", "")) == source_str:
+                    return e
+            return {"glb_path": source_str}
         if not self.glb_entries and not self.glb_registry:
             return None
 
         low_n = obj_name.lower()
         low_s = source_str.lower()
-        if low_s in self.glb_registry and Path(self.glb_registry[low_s]).exists():
-            return self.glb_registry[low_s]
-        if low_n in self.glb_registry and Path(self.glb_registry[low_n]).exists():
-            return self.glb_registry[low_n]
+        for key_q in (low_s, low_n):
+            if key_q in self.glb_registry and Path(self.glb_registry[key_q]).exists():
+                gp = self.glb_registry[key_q]
+                for e in self.glb_entries:
+                    if str(e.get("glb_path", "")) == gp:
+                        return e
+                return {"glb_path": gp}
 
-        # Tokenize object name (`ChairLeft` -> `chair`, `left`; `NavySofa` -> `navy`, `sofa`)
         camel_split = re.sub(r"([a-z])([A-Z])", r"\1_\2", obj_name).lower()
         q_tokens = {t for t in re.split(r"[^a-z0-9]+", f"{camel_split} {low_s}") if len(t) >= 3}
         already_used = {o.get("source") for n, o in self.objects.items() if n != obj_name and o.get("kind") == "glb"}
 
-        best_path: Optional[str] = None
+        best_entry: Optional[dict[str, Any]] = None
         best_rank = (0, 0)
         for entry in self.glb_entries:
             gp = str(entry.get("glb_path", ""))
@@ -319,8 +327,8 @@ class DeclarativeSceneGraph:
             rank = (overlap + substr, unused_bonus)
             if rank > best_rank:
                 best_rank = rank
-                best_path = gp
-        return best_path
+                best_entry = entry
+        return best_entry
 
     def apply_set_environment(self, args: dict[str, Any]) -> dict[str, Any]:
         e = self.env
@@ -347,9 +355,15 @@ class DeclarativeSceneGraph:
         if "wall_tex" in args:
             e["wall_tex"] = resolve_polyhaven_texture(str(args["wall_tex"]))
         if "floor_rgb" in args:
-            e["floor_rgb"] = _clamp_rgb(args["floor_rgb"], e["floor_rgb"])
+            raw_f = _clamp_rgb(args["floor_rgb"], e["floor_rgb"])
+            if self.prior_floor_rgb is not None:
+                raw_f = tuple(round(0.60 * raw_f[i] + 0.40 * self.prior_floor_rgb[i], 3) for i in range(3))  # type: ignore[assignment]
+            e["floor_rgb"] = raw_f
         if "wall_rgb" in args:
-            e["wall_rgb"] = _clamp_rgb(args["wall_rgb"], e["wall_rgb"])
+            raw_w = _clamp_rgb(args["wall_rgb"], e["wall_rgb"])
+            if self.prior_wall_rgb is not None:
+                raw_w = tuple(round(0.60 * raw_w[i] + 0.40 * self.prior_wall_rgb[i], 3) for i in range(3))  # type: ignore[assignment]
+            e["wall_rgb"] = raw_w
         if "floor_roughness" in args:
             try:
                 e["floor_roughness"] = round(max(0.08, min(0.95, float(args["floor_roughness"]))), 2)
@@ -441,11 +455,14 @@ class DeclarativeSceneGraph:
         if "desk" in low_nm and "lamp" not in low_nm and "lamp" in low_src:
             cur["source"] = "metal_office_desk"
 
+        is_new_obj = name not in self.objects
         # Priority auto-bind to the scene's bespoke PBR-painted Hunyuan3D-2 `.glb` whenever a hero match exists!
-        matched_glb = self._match_registered_glb(name, str(cur.get("source", "")), cur["kind"])
-        if matched_glb:
+        matched_entry = self._match_registered_glb_entry(name, str(cur.get("source", "")), cur["kind"])
+        if matched_entry:
             cur["kind"] = "glb"
-            cur["source"] = matched_glb
+            cur["source"] = str(matched_entry["glb_path"])
+            if "best_yaw_deg" in matched_entry:
+                cur["calibrated_yaw_deg"] = float(matched_entry["best_yaw_deg"])
 
         if "xy" in args:
             cur["xy"] = _clamp_xy(args["xy"], cur["xy"])
@@ -472,6 +489,10 @@ class DeclarativeSceneGraph:
                 pass
         if "rot_z_deg" in args:
             cur["rot_z_deg"] = round(_first_float(args["rot_z_deg"], cur["rot_z_deg"]) % 360.0, 1)
+        # On first placement of a calibrated Hunyuan3D-2 `.glb`, use its photo-aligned 4-yaw angle directly!
+        # (On subsequent refinement turns, any explicit `rot_z_deg` update from the VLM is respected.)
+        if is_new_obj and "calibrated_yaw_deg" in cur:
+            cur["rot_z_deg"] = round(float(cur["calibrated_yaw_deg"]) % 360.0, 1)
         if "color_rgb" in args and args["color_rgb"] is not None:
             cur["color_rgb"] = _clamp_rgb(args["color_rgb"])
         if "metallic" in args:
@@ -582,6 +603,8 @@ class DeclarativeSceneGraph:
                     f"z_base={z_expr}, target_height={th}, rot_z_deg={rot}{tint_arg})"
                 )
 
+        if self.auto_resolve_collisions:
+            lines.append("sl.resolve_collisions()")
         return "\n".join(lines) + "\n"
 
 
@@ -819,6 +842,10 @@ def run_atomic_agent_episode(
 ) -> AtomicEpisodeResult:
     """Run a multi-turn atomic-tool episode with metric 3D priors & 3-panel top-down visual refinement."""
     t0 = time.perf_counter()
+    if geometry_prior.get("floor_rgb"):
+        session.graph.prior_floor_rgb = _clamp_rgb(geometry_prior["floor_rgb"])
+    if geometry_prior.get("wall_rgb"):
+        session.graph.prior_wall_rgb = _clamp_rgb(geometry_prior["wall_rgb"])
     prior_text = format_geometry_prior_for_prompt(geometry_prior)
 
     messages: list[dict[str, Any]] = [

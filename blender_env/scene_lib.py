@@ -1181,6 +1181,271 @@ def add_wall_art(
     return add_box(f"{name}_Canvas", xy=(xy[0], xy[1] - 0.018), size=(width - 0.07, 0.015, height - 0.07), z_base=z0 + 0.035, mat=cm)
 
 
+def _fix_imported_glb_materials(obj: Any, label_hint: str = "") -> None:
+    """Repair glTF/trimesh Hunyuan3D-2 material quirks (`Metallic=1.0` black-metal bug, `KHR_materials_unlit`, vertex colors)."""
+    import bpy
+
+    low = f"{label_hint} {obj.name}".lower()
+    is_metal = any(
+        k in low for k in ("brass", "gold", "bronze", "chrome", "silver", "steel", "copper", "iron", "metal_lamp")
+    )
+    if any(k in low for k in ("bench", "table", "desk", "chair", "sofa", "bed", "shelf", "bookshelf", "island", "stool")):
+        if not any(k in low for k in ("brass", "gold", "bronze")):
+            is_metal = False
+
+    target_metallic = 0.85 if is_metal else 0.04
+    target_roughness = 0.24 if is_metal else 0.52
+
+    vcol_name = None
+    if hasattr(obj.data, "color_attributes") and len(obj.data.color_attributes) > 0:
+        vcol_name = obj.data.color_attributes[0].name
+    elif hasattr(obj.data, "vertex_colors") and len(obj.data.vertex_colors) > 0:
+        vcol_name = obj.data.vertex_colors[0].name
+
+    if len(obj.material_slots) == 0 or all(s.material is None for s in obj.material_slots):
+        mat = bpy.data.materials.new(f"{obj.name}_HY3DMat")
+        mat.use_nodes = True
+        nt = mat.node_tree
+        bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if bsdf is not None:
+            bsdf.inputs["Metallic"].default_value = target_metallic
+            bsdf.inputs["Roughness"].default_value = target_roughness
+            if vcol_name:
+                vc = nt.nodes.new("ShaderNodeVertexColor")
+                vc.layer_name = vcol_name
+                nt.links.new(vc.outputs["Color"], bsdf.inputs["Base Color"])
+        _assign_mat(obj, mat)
+        return
+
+    for slot in obj.material_slots:
+        mat = slot.material
+        if mat is None:
+            continue
+        mat = mat.copy()
+        slot.material = mat
+        mat.use_nodes = True
+        nt = mat.node_tree
+        if nt is None:
+            continue
+
+        out_node = next((n for n in nt.nodes if n.type == "OUTPUT_MATERIAL"), None)
+        if out_node is None:
+            out_node = nt.nodes.new("ShaderNodeOutputMaterial")
+
+        tex_nodes = [n for n in nt.nodes if n.type == "TEX_IMAGE" and getattr(n, "image", None) is not None]
+        albedo_tex = None
+        for tn in tex_nodes:
+            iname = (tn.image.name or "").lower()
+            if not any(k in iname for k in ("normal", "norm", "rough", "metal", "orm")):
+                albedo_tex = tn
+                break
+        if albedo_tex is None and tex_nodes:
+            albedo_tex = tex_nodes[0]
+
+        bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if bsdf is None:
+            bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+
+        for lk in list(out_node.inputs["Surface"].links):
+            if lk.from_node != bsdf:
+                nt.links.remove(lk)
+        if not out_node.inputs["Surface"].is_linked:
+            nt.links.new(bsdf.outputs["BSDF"], out_node.inputs["Surface"])
+
+        bc_in = bsdf.inputs["Base Color"]
+        if albedo_tex is not None:
+            try:
+                albedo_tex.image.colorspace_settings.name = "sRGB"
+            except Exception:
+                pass
+            if not bc_in.is_linked:
+                nt.links.new(albedo_tex.outputs["Color"], bc_in)
+            bc_in.default_value = (1.0, 1.0, 1.0, 1.0)
+        elif not bc_in.is_linked and vcol_name:
+            vc = nt.nodes.new("ShaderNodeVertexColor")
+            vc.layer_name = vcol_name
+            nt.links.new(vc.outputs["Color"], bc_in)
+        elif not bc_in.is_linked:
+            cur_c = bc_in.default_value
+            if (cur_c[0] + cur_c[1] + cur_c[2]) < 0.12:
+                bc_in.default_value = (0.62, 0.56, 0.48, 1.0)
+
+        met_in = bsdf.inputs["Metallic"]
+        rough_in = bsdf.inputs["Roughness"]
+        if not is_metal:
+            for lk in list(met_in.links):
+                nt.links.remove(lk)
+        met_in.default_value = target_metallic
+        if not rough_in.is_linked:
+            rough_in.default_value = target_roughness
+        elif rough_in.default_value > 0.92 and not is_metal:
+            rough_in.default_value = target_roughness
+
+        if "Specular IOR Level" in bsdf.inputs:
+            bsdf.inputs["Specular IOR Level"].default_value = 0.5
+
+
+def resolve_collisions(margin: float = 0.028, max_iters: int = 30) -> int:
+    """Deterministically push overlapping movable 3D furniture assemblies apart & off walls (`collision_pairs -> 0`)."""
+    import bpy
+    from mathutils import Vector
+
+    scene = bpy.context.scene
+    bpy.context.view_layer.update()
+    meshes = [o for o in scene.objects if o.type == "MESH" and not o.hide_render]
+    if len(meshes) < 2:
+        return 0
+
+    structural_tags = (
+        "floor", "ground", "wall", "ceiling", "room", "baseboard", "rug",
+        "window", "art", "pendant", "chandelier", "curtain", "drape", "pane",
+        "colonnade", "conservatory", "shoji", "deck", "arch",
+    )
+
+    def _is_struct(o: Any) -> bool:
+        ln = o.name.lower()
+        return any(t in ln for t in structural_tags)
+
+    def _is_floor_like(o: Any, ab: tuple[float, float, float, float, float, float]) -> bool:
+        ln = o.name.lower()
+        return any(t in ln for t in ("floor", "ground", "rug", "ceiling", "roof", "lintel", "entablature", "beam")) or ab[5] <= 0.04
+
+    def _world_aabb(o: Any) -> tuple[float, float, float, float, float, float]:
+        pts = [o.matrix_world @ Vector(c) for c in o.bound_box]
+        xs = [p.x for p in pts]
+        ys = [p.y for p in pts]
+        zs = [p.z for p in pts]
+        return (min(xs), max(xs), min(ys), max(ys), min(zs), max(zs))
+
+    groups: dict[str, list[Any]] = {}
+    struct_objs: list[Any] = []
+    for o in meshes:
+        if _is_struct(o):
+            struct_objs.append(o)
+        else:
+            gkey = o.name.split("_", 1)[0] if "_" in o.name else o.name
+            groups.setdefault(gkey, []).append(o)
+
+    if not groups:
+        return 0
+
+    def _group_aabb(g_objs: list[Any]) -> tuple[float, float, float, float, float, float]:
+        boxes = [_world_aabb(o) for o in g_objs]
+        return (
+            min(b[0] for b in boxes),
+            max(b[1] for b in boxes),
+            min(b[2] for b in boxes),
+            max(b[3] for b in boxes),
+            min(b[4] for b in boxes),
+            max(b[5] for b in boxes),
+        )
+
+    def _translate_group(g_objs: list[Any], dx: float, dy: float) -> None:
+        for o in g_objs:
+            o.location.x += dx
+            o.location.y += dy
+
+    nudges = 0
+    eps = 0.012
+    g_keys = list(groups.keys())
+
+    for _it in range(max_iters):
+        bpy.context.view_layer.update()
+        moved_any = False
+        g_boxes = {k: _group_aabb(groups[k]) for k in g_keys}
+
+        parent_of: dict[str, str] = {}
+        for ck in g_keys:
+            cx0, cx1, cy0, cy1, cz0, cz1 = g_boxes[ck]
+            if cz0 <= 0.06:
+                continue
+            for pk in g_keys:
+                if ck == pk:
+                    continue
+                px0, px1, py0, py1, pz0, pz1 = g_boxes[pk]
+                if (min(cx1, px1) - max(cx0, px0) > 0.02) and (min(cy1, py1) - max(cy0, py0) > 0.02) and abs(cz0 - pz1) <= 0.09:
+                    parent_of[ck] = pk
+                    break
+
+        for gk in g_keys:
+            if gk in parent_of:
+                continue
+            ax0, ax1, ay0, ay1, az0, az1 = g_boxes[gk]
+            for so in struct_objs:
+                sb = _world_aabb(so)
+                if _is_floor_like(so, sb):
+                    continue
+                bx0, bx1, by0, by1, bz0, bz1 = sb
+                ox = min(ax1, bx1) - max(ax0, bx0)
+                oy = min(ay1, by1) - max(ay0, by0)
+                oz = min(az1, bz1) - max(az0, bz0)
+                if ox > eps and oy > eps and oz > eps:
+                    acx, acy = 0.5 * (ax0 + ax1), 0.5 * (ay0 + ay1)
+                    bcx, bcy = 0.5 * (bx0 + bx1), 0.5 * (by0 + by1)
+                    if ox < oy:
+                        sgn = 1.0 if acx >= bcx else -1.0
+                        dx, dy = sgn * (ox + margin), 0.0
+                    else:
+                        sgn = 1.0 if acy >= bcy else -1.0
+                        dx, dy = 0.0, sgn * (oy + margin)
+                    _translate_group(groups[gk], dx, dy)
+                    for child_k, par_k in parent_of.items():
+                        if par_k == gk:
+                            _translate_group(groups[child_k], dx, dy)
+                    g_boxes[gk] = (ax0 + dx, ax1 + dx, ay0 + dy, ay1 + dy, az0, az1)
+                    ax0, ax1, ay0, ay1, az0, az1 = g_boxes[gk]
+                    moved_any = True
+                    nudges += 1
+
+        for i in range(len(g_keys)):
+            ki = g_keys[i]
+            for j in range(i + 1, len(g_keys)):
+                kj = g_keys[j]
+                if parent_of.get(ki) == kj or parent_of.get(kj) == ki:
+                    continue
+                ax0, ax1, ay0, ay1, az0, az1 = g_boxes[ki]
+                bx0, bx1, by0, by1, bz0, bz1 = g_boxes[kj]
+                if abs(az0 - bz1) <= 0.07 or abs(bz0 - az1) <= 0.07:
+                    continue
+                ox = min(ax1, bx1) - max(ax0, bx0)
+                oy = min(ay1, by1) - max(ay0, by0)
+                oz = min(az1, bz1) - max(az0, bz0)
+                if ox > eps and oy > eps and oz > eps:
+                    vol_i = max(0.01, (ax1 - ax0) * (ay1 - ay0) * (az1 - az0))
+                    vol_j = max(0.01, (bx1 - bx0) * (by1 - by0) * (bz1 - bz0))
+                    wi = vol_j / (vol_i + vol_j)
+                    wj = vol_i / (vol_i + vol_j)
+                    acx, acy = 0.5 * (ax0 + ax1), 0.5 * (ay0 + ay1)
+                    bcx, bcy = 0.5 * (bx0 + bx1), 0.5 * (by0 + by1)
+                    if ox <= oy:
+                        sgn = -1.0 if acx <= bcx else 1.0
+                        sep = ox + margin
+                        dxi, dyi = sgn * sep * wi, 0.0
+                        dxj, dyj = -sgn * sep * wj, 0.0
+                    else:
+                        sgn = -1.0 if acy <= bcy else 1.0
+                        sep = oy + margin
+                        dxi, dyi = 0.0, sgn * sep * wi
+                        dxj, dyj = 0.0, -sgn * sep * wj
+                    _translate_group(groups[ki], dxi, dyi)
+                    _translate_group(groups[kj], dxj, dyj)
+                    for child_k, par_k in parent_of.items():
+                        if par_k == ki:
+                            _translate_group(groups[child_k], dxi, dyi)
+                        elif par_k == kj:
+                            _translate_group(groups[child_k], dxj, dyj)
+                    g_boxes[ki] = (ax0 + dxi, ax1 + dxi, ay0 + dyi, ay1 + dyi, az0, az1)
+                    g_boxes[kj] = (bx0 + dxj, bx1 + dxj, by0 + dyj, by1 + dyj, bz0, bz1)
+                    moved_any = True
+                    nudges += 1
+
+        if not moved_any:
+            break
+
+    bpy.context.view_layer.update()
+    return nudges
+
+
 def _import_and_ground_glb(
     glb_path: Path,
     name: str,
@@ -1239,6 +1504,7 @@ def _import_and_ground_glb(
     )
     bpy.context.view_layer.update()
 
+    _fix_imported_glb_materials(obj, label_hint=name)
     if tint_color is not None:
         _tint_imported_materials(obj, tint_color=tint_color, strength=tint_strength)
     return obj
@@ -1366,6 +1632,7 @@ def place_glb(
     )
     bpy.context.view_layer.update()
 
+    _fix_imported_glb_materials(obj, label_hint=name or p.stem)
     if tint_color is not None:
         _tint_imported_materials(obj, tint_color=tint_color, strength=tint_strength)
     return obj

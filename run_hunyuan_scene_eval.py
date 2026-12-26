@@ -256,6 +256,20 @@ def _generate_hunyuan3d_glbs(
                         print(f"    [Paint warn] {sid}/{obj['label']}: {pexc}")
                 else:
                     painted_tag = "SHAPE_ONLY"
+                # Fix trimesh default metallicFactor=1.0 / roughnessFactor=1.0 before glTF export
+                try:
+                    if hasattr(mesh, "visual") and hasattr(mesh.visual, "material") and mesh.visual.material is not None:
+                        mat_v = mesh.visual.material
+                        if hasattr(mat_v, "to_pbr"):
+                            mat_v = mat_v.to_pbr()
+                            mesh.visual.material = mat_v
+                        is_met = any(k in obj["label"].lower() for k in ("brass", "gold", "bronze", "chrome", "silver", "steel"))
+                        if hasattr(mat_v, "metallicFactor"):
+                            mat_v.metallicFactor = 0.85 if is_met else 0.04
+                        if hasattr(mat_v, "roughnessFactor"):
+                            mat_v.roughnessFactor = 0.24 if is_met else 0.52
+                except Exception:
+                    pass
                 mesh.export(str(glb_path))
                 obj["glb_path"] = str(glb_path)
                 total_ok += 1
@@ -266,6 +280,153 @@ def _generate_hunyuan3d_glbs(
     print(f"[Stage 2] Generated {total_ok} textured Hunyuan3D-2 `.glb` hero assets.")
     del shape_pipe, paint_pipe
     _free_gpu()
+    return all_dets
+
+
+def calibrate_glb_yaws_with_blender(
+    all_dets: dict[str, list[dict[str, Any]]],
+    glbs_dir: Path,
+) -> dict[str, list[dict[str, Any]]]:
+    """Render 4 cardinal yaws (0, 90, 180, 270 deg) for every generated `.glb` in one fast headless Blender batch
+    and pick the world yaw matching the original RGBA photo cutout (`best_yaw_deg`).
+    """
+    import subprocess
+    import tempfile
+    import numpy as np
+    from blender_env.headless_blender import find_blender_binary
+
+    cache_file = glbs_dir / "_yaw_calibration.json"
+    saved_yaws: dict[str, float] = {}
+    if cache_file.exists():
+        try:
+            saved_yaws = json.loads(cache_file.read_text(encoding="utf-8"))
+        except Exception:
+            saved_yaws = {}
+
+    pending: list[tuple[str, str, dict[str, Any]]] = []
+    for sid, objs in all_dets.items():
+        for obj in objs:
+            gp = obj.get("glb_path")
+            cp = obj.get("crop_path")
+            if not gp or not cp or not Path(gp).exists() or not Path(cp).exists():
+                continue
+            key = Path(gp).name
+            if key in saved_yaws:
+                obj["best_yaw_deg"] = float(saved_yaws[key])
+            else:
+                pending.append((key, gp, obj))
+
+    if not pending:
+        return all_dets
+
+    print(f"[Phase 12 Yaw Calibration] Auto-aligning 4 cardinal yaws (0/90/180/270°) for {len(pending)} Hunyuan3D-2 GLBs ...")
+    repo_root = str(Path(__file__).resolve().parent)
+    blender_bin = find_blender_binary()
+
+    with tempfile.TemporaryDirectory(prefix="hy3d_yaw_") as td:
+        tdp = Path(td)
+        manifest_p = tdp / "jobs.json"
+        jobs = [{"key": k, "glb_path": gp, "out_prefix": str(tdp / k)} for k, gp, _ in pending]
+        manifest_p.write_text(json.dumps(jobs), encoding="utf-8")
+
+        b_script = tdp / "render_yaws.py"
+        b_script.write_text(
+            f"""import json, math, sys
+from pathlib import Path
+import bpy
+sys.path.insert(0, {repo_root!r})
+from blender_env import scene_lib as sl
+
+jobs = json.loads(Path({str(manifest_p)!r}).read_text(encoding="utf-8"))
+scene = bpy.context.scene
+scene.render.engine = "BLENDER_EEVEE_NEXT" if "BLENDER_EEVEE_NEXT" in [e.identifier for e in bpy.types.RenderSettings.bl_rna.properties["engine"].enum_items] else "CYCLES"
+if scene.render.engine == "CYCLES":
+    scene.cycles.samples = 6
+scene.render.resolution_x = 160
+scene.render.resolution_y = 160
+scene.render.film_transparent = True
+scene.render.image_settings.file_format = "PNG"
+scene.render.image_settings.color_mode = "RGBA"
+
+for job in jobs:
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    scene.render.engine = "CYCLES"
+    scene.cycles.samples = 4
+    try:
+        prefs = bpy.context.preferences.addons["cycles"].preferences
+        for btype in ("CUDA", "OPTIX"):
+            prefs.compute_device_type = btype
+            prefs.get_devices()
+            if any(d.type == btype for d in prefs.devices):
+                for d in prefs.devices:
+                    d.use = (d.type == btype)
+                scene.cycles.device = "GPU"
+                break
+    except Exception:
+        pass
+    scene.render.resolution_x = 160
+    scene.render.resolution_y = 160
+    scene.render.film_transparent = True
+    scene.render.image_settings.file_format = "PNG"
+    scene.render.image_settings.color_mode = "RGBA"
+    sl.set_hdri("studio_small_09", strength=1.15, sun_energy=2.5)
+    sl.set_camera(location=(0.0, -2.35, 1.05), target=(0.0, 0.0, 0.48), lens=42)
+    obj = sl.place_glb(job["glb_path"], name=job["key"], xy=(0.0, 0.0), z_base=0.0, target_height=1.0, rot_z_deg=0.0)
+    for yaw in (0, 90, 180, 270):
+        obj.rotation_euler = (0.0, 0.0, math.radians(yaw))
+        bpy.context.view_layer.update()
+        scene.render.filepath = f"{{job['out_prefix']}}_{{yaw}}.png"
+        bpy.ops.render.render(write_still=True)
+""",
+            encoding="utf-8",
+        )
+        subprocess.run(
+            [blender_bin, "--background", "--factory-startup", "--python", str(b_script)],
+            capture_output=True,
+            text=True,
+            timeout=180.0,
+            check=False,
+        )
+
+        def _norm_crop_rgba(im_rgba: Image.Image, size: int = 128) -> tuple[np.ndarray, np.ndarray]:
+            arr = np.asarray(im_rgba.convert("RGBA"), dtype=np.float32) / 255.0
+            alpha = arr[..., 3]
+            ys, xs = np.where(alpha > 0.12)
+            if len(xs) >= 16 and len(ys) >= 16:
+                arr = arr[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1]
+            pil_c = Image.fromarray((np.clip(arr, 0.0, 1.0) * 255).astype(np.uint8)).resize(
+                (size, size), Image.Resampling.BILINEAR
+            )
+            c = np.asarray(pil_c, dtype=np.float32) / 255.0
+            return c[..., :3], (c[..., 3] > 0.15).astype(np.float32)
+
+        for key, gp, obj in pending:
+            ref_rgb, ref_m = _norm_crop_rgba(Image.open(obj["crop_path"]))
+            best_yaw = 0.0
+            best_score = -1e9
+            for yaw in (0, 90, 180, 270):
+                rp = tdp / f"{key}_{yaw}.png"
+                if not rp.exists():
+                    continue
+                cand_rgb, cand_m = _norm_crop_rgba(Image.open(rp))
+                inter = float(np.sum((ref_m > 0.5) & (cand_m > 0.5)))
+                union = float(np.sum((ref_m > 0.5) | (cand_m > 0.5))) + 1e-5
+                sil_iou = inter / union
+                overlap_m = ((ref_m > 0.5) & (cand_m > 0.5))
+                if np.any(overlap_m):
+                    rgb_sim = 1.0 - float(np.mean(np.abs(ref_rgb[overlap_m] - cand_rgb[overlap_m])))
+                else:
+                    rgb_sim = 0.0
+                score = 0.55 * sil_iou + 0.45 * rgb_sim
+                if score > best_score:
+                    best_score = score
+                    best_yaw = float(yaw)
+            obj["best_yaw_deg"] = best_yaw
+            saved_yaws[key] = best_yaw
+            print(f"  [Yaw Align] {key:<44} -> best_yaw={int(best_yaw):3d}° (match={best_score:.3f})")
+
+    cache_file.write_text(json.dumps(saved_yaws, indent=2), encoding="utf-8")
     return all_dets
 
 
