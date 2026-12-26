@@ -56,7 +56,15 @@ class MetricDepthPriorExtractor:
                     if float(np.nanmax(d)) > 60.0 or float(np.nanmedian(d)) < 0.2:
                         d_min, d_max = float(np.nanpercentile(d, 5)), float(np.nanpercentile(d, 95))
                         norm = np.clip((d - d_min) / max(d_max - d_min, 1e-4), 0.0, 1.0)
-                        d = (1.8 + norm * 7.5) if is_outdoor else (1.4 + norm * 4.4)
+                        d = (2.1 + norm * 4.8) if is_outdoor else (1.4 + norm * 4.4)
+                    elif is_outdoor:
+                        # Depth-Anything-V2-Metric-Outdoor is calibrated on 80m street scenes (KITTI), which can
+                        # overestimate 3-6m architectural courtyards by ~2x. Preserve exact relative depth ordering
+                        # while affine-calibrating foreground/midground quantiles to architectural courtyard meters.
+                        p12, p88 = float(np.nanpercentile(d, 12)), float(np.nanpercentile(d, 88))
+                        if p88 > 7.6 or p12 > 3.5:
+                            norm = np.clip((d - p12) / max(p88 - p12, 1e-4), -0.15, 1.25)
+                            d = 2.25 + norm * 4.20
                     return np.clip(d, 0.8, max_clip)
             except Exception as exc:
                 print(f"[MetricDepthPrior] Falling back from {model_id} to perspective depth prior ({exc})")
@@ -180,7 +188,19 @@ class MetricDepthPriorExtractor:
 
             metric_h = ((py2 - py1) / max(fy, 1.0)) * z_cam
             raw_h = float(det.get("est_height_m", 0.0) or 0.0)
-            blended_h = round(float(np.clip(0.55 * metric_h + 0.45 * (raw_h if raw_h > 0.15 else metric_h), 0.25, 2.65)), 2)
+            blended_h = float(np.clip(0.55 * metric_h + 0.45 * (raw_h if raw_h > 0.15 else metric_h), 0.25, 2.50))
+            lbl_low = str(det.get("label", "")).lower()
+            if any(k in lbl_low for k in ("plant", "fern", "bonsai", "pot", "flower", "shrub")):
+                blended_h = float(np.clip(blended_h, 0.45, 1.32))
+            elif "stool" in lbl_low:
+                blended_h = float(np.clip(blended_h, 0.58, 0.78))
+            elif "chair" in lbl_low:
+                blended_h = float(np.clip(blended_h, 0.74, 0.96))
+            elif "lantern" in lbl_low:
+                blended_h = float(np.clip(blended_h, 0.55, 1.05))
+            elif "coffee_table" in lbl_low:
+                blended_h = float(np.clip(blended_h, 0.36, 0.54))
+            blended_h = round(blended_h, 2)
 
             crop_rgb = arr[py1:py2, px1:px2]
             med_rgb = (

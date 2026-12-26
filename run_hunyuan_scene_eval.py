@@ -673,8 +673,10 @@ def main() -> None:
     cache_root = Path(args.glbs_cache_dir) if args.glbs_cache_dir else out_dir
     all_dets = _detect_hero_objects_vlm(NANO_BANANA_TASKS, crops_dir=cache_root / "crops")
     all_dets = _generate_hunyuan3d_glbs(all_dets, glbs_dir=cache_root / "glbs", paint_textures=not args.no_paint, use_mini=args.mini)
+    all_dets = calibrate_glb_yaws_with_blender(all_dets, glbs_dir=cache_root / "glbs")
+    (cache_root / "crops" / "_detections.json").write_text(json.dumps(all_dets, indent=2), encoding="utf-8")
     if args.prep_only:
-        print(f"[Prep-Only] Cached Stage 1 crops & Stage 2 PBR-painted Hunyuan3D-2 GLBs in {cache_root}")
+        print(f"[Prep-Only] Cached Stage 1 crops, Stage 2 PBR-painted Hunyuan3D-2 GLBs & 4-Yaw Calibration in {cache_root}")
         return
     assert args.adapter, "--adapter is required unless --prep-only is set"
     _assemble_and_refine_scenes(

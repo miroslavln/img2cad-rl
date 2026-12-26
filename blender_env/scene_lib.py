@@ -1167,6 +1167,32 @@ def add_kitchen_island(
     return h
 
 
+def add_cabinet_wall(
+    name: str = "WallCabinetUnit",
+    xy: tuple[float, float] = (0.0, 2.25),
+    width: float = 4.2,
+    depth: float = 0.58,
+    height: float = 2.40,
+    wood_mat: Any = None,
+    counter_mat: Any = None,
+    **_extra: Any,
+) -> None:
+    """Build a full-height modern oak kitchen back-wall cabinetry unit with pantry towers, recessed counter niche, and upper cabinets."""
+    wm = wood_mat or pbr_mat(f"{name}_OakMat", color=(0.74, 0.57, 0.38), roughness=0.44, polyhaven_tex="wood_floor", uv_scale=1.5, tint_strength=0.35)
+    cm = counter_mat or pbr_mat(f"{name}_StoneNicheMat", color=(0.91, 0.90, 0.88), roughness=0.26, polyhaven_tex="marble_01", uv_scale=1.2, tint_strength=0.25)
+    pantry_w = min(0.72, width * 0.18)
+    mid_w = max(1.2, width - 2.0 * pantry_w)
+    # Left & right full-height pantry towers (`WallCabinet*` substring marks structural built-in cabinetry)
+    for tag, sgn in (("L", -1.0), ("R", 1.0)):
+        px = xy[0] + sgn * (0.5 * mid_w + 0.5 * pantry_w)
+        add_box(f"{name}_WallCabinetPantry{tag}", xy=(px, xy[1]), size=(pantry_w - 0.01, depth, height), z_base=0.0, mat=wm, bevel=0.008)
+    # Lower base cabinets + stone worktop + recessed backsplash + upper wall cabinets
+    add_box(f"{name}_WallCabinetLower", xy=xy, size=(mid_w, depth, 0.88), z_base=0.0, mat=wm, bevel=0.008)
+    add_box(f"{name}_WallCabinetCounter", xy=xy, size=(mid_w, depth + 0.02, 0.04), z_base=0.88, mat=cm, bevel=0.006)
+    add_box(f"{name}_WallCabinetSplash", xy=(xy[0], xy[1] + 0.5 * depth - 0.03), size=(mid_w, 0.04, 0.62), z_base=0.92, mat=cm)
+    add_box(f"{name}_WallCabinetUpper", xy=(xy[0], xy[1] + 0.10), size=(mid_w, depth * 0.66, max(0.55, height - 1.54)), z_base=1.54, mat=wm, bevel=0.008)
+
+
 def make_raked_gravel_mat(name: str = "ZenRakedGravelMat", color: tuple[float, float, float] = (0.78, 0.78, 0.76)):
     """Create a procedural raked zen-garden gravel material with 3D wave bump ripples."""
     import bpy
@@ -1494,6 +1520,28 @@ def resolve_collisions(margin: float = 0.028, max_iters: int = 30) -> int:
     nudges = 0
     eps = 0.012
     g_keys = list(groups.keys())
+    has_aisle_arch = any(
+        any(k in o.name.lower() for k in ("conservatory", "colonnade", "bench"))
+        for o in meshes
+    )
+
+    def _is_foliage_group(gk: str) -> bool:
+        gl = gk.lower()
+        return any(k in gl for k in ("plant", "fern", "palm", "olive", "foliage", "pot", "shrub"))
+
+    # In conservatory/colonnade walkway scenes, keep movable potted plants out of the central foreground walkway (`|x| < 1.18`)
+    if has_aisle_arch:
+        for gk in g_keys:
+            if not _is_foliage_group(gk):
+                continue
+            ax0, ax1, ay0, ay1, az0, az1 = _group_aabb(groups[gk])
+            if az0 > 0.08:
+                continue  # Skip tabletop plants
+            acx, acy = 0.5 * (ax0 + ax1), 0.5 * (ay0 + ay1)
+            if abs(acx) < 1.18 and acy < 1.75:
+                target_cx = (-1.32 if acx < 0.0 else 1.32) if abs(acx) > 0.05 else (-1.32 if (hash(gk) % 2 == 0) else 1.32)
+                _translate_group(groups[gk], target_cx - acx, 0.0)
+                nudges += 1
 
     for _it in range(max_iters):
         bpy.context.view_layer.update()
@@ -1563,7 +1611,9 @@ def resolve_collisions(margin: float = 0.028, max_iters: int = 30) -> int:
                     wj = vol_i / (vol_i + vol_j)
                     acx, acy = 0.5 * (ax0 + ax1), 0.5 * (ay0 + ay1)
                     bcx, bcy = 0.5 * (bx0 + bx1), 0.5 * (by0 + by1)
-                    if ox <= oy:
+                    both_foliage = has_aisle_arch and (_is_foliage_group(ki) or _is_foliage_group(kj))
+                    # In aisle scenes, separate flanking plants along Y (aisle depth) rather than shoving them into the center walkway!
+                    if (not both_foliage) and ox <= oy:
                         sgn = -1.0 if acx <= bcx else 1.0
                         sep = ox + margin
                         dxi, dyi = sgn * sep * wi, 0.0

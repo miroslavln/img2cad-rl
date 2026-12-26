@@ -292,9 +292,9 @@ class DeclarativeSceneGraph:
         pendants so hollow openings are never filled with solid Hunyuan3D-2 meshes and pendants hang from the ceiling.
         """
         low_all = f"{obj_name} {source_str} {cur_kind}".lower()
-        if cur_kind in ("rug", "wall_art", "pendant_lamp", "arch", "kitchen_island"):
+        if cur_kind in ("rug", "wall_art", "pendant_lamp", "arch", "kitchen_island", "cabinet_wall"):
             return None
-        if any(k in low_all for k in ("arch", "lintel", "colonnade", "pillar", "column", "shoji", "pendant", "chandelier", "wall_art")):
+        if any(k in low_all for k in ("arch", "lintel", "colonnade", "pillar", "column", "shoji", "pendant", "chandelier", "wall_art", "cabinet_wall")):
             return None
         if source_str.endswith(".glb") and Path(source_str).exists():
             for e in self.glb_entries:
@@ -467,6 +467,12 @@ class DeclarativeSceneGraph:
             cur["kind"] = "arch"
             if cur["size"][0] < 1.6:
                 cur["size"] = (2.1, 0.5, max(2.2, cur["target_height_m"]))
+        elif "cabinet" in low_nm and (
+            cur["kind"] == "cabinet_wall"
+            or any(k in low_nm for k in ("back", "wall", "kitchen", "tall"))
+            or (isinstance(args.get("xy"), (list, tuple)) and len(args["xy"]) >= 2 and float(args["xy"][1]) >= 1.25)
+        ):
+            cur["kind"] = "cabinet_wall"
 
         is_new_obj = name not in self.objects
         # Priority auto-bind to the scene's bespoke PBR-painted Hunyuan3D-2 `.glb` whenever a hero match exists!
@@ -479,6 +485,16 @@ class DeclarativeSceneGraph:
 
         if "xy" in args:
             cur["xy"] = _clamp_xy(args["xy"], cur["xy"])
+            # Keep central conservatory/colonnade walkways open when placing flanking potted plants
+            if (
+                self.env.get("kind") in ("conservatory", "colonnade")
+                and any(k in low_nm for k in ("plant", "fern", "palm", "olive", "foliage"))
+                and not args.get("on_top_of")
+                and abs(cur["xy"][0]) < 1.18
+                and cur["xy"][1] < 1.75
+            ):
+                sgn_x = -1.0 if (cur["xy"][0] < 0.0 or (cur["xy"][0] == 0.0 and len(self.objects) % 2 == 0)) else 1.0
+                cur["xy"] = (round(sgn_x * 1.35, 2), cur["xy"][1])
         if "z_base" in args and args["z_base"] is not None:
             if isinstance(args["z_base"], str) and not args["z_base"].replace(".", "", 1).isdigit():
                 cur["on_top_of"] = _safe_ident(args["z_base"])
@@ -535,32 +551,34 @@ class DeclarativeSceneGraph:
         return {"ok": True, "placed": placed, "total_objects": len(self.objects)}
 
     def apply_scatter_foliage(self, args: dict[str, Any]) -> dict[str, Any]:
-        """Populate lush flanking plant borders or garden greenery in 1 call for dense conservatories/patios."""
-        base_name = _safe_ident(str(args.get("name", "Foliage")))
+        """Populate lush flanking plant borders or garden greenery in 1 call while keeping central walkways clear."""
+        base_name = _safe_ident(str(args.get("name", "FoliagePlant")))
         count = max(2, min(12, int(_first_float(args.get("count", 6), 6))))
         zone = str(args.get("zone", "aisle_borders")).lower()
-        base_h = max(0.45, min(2.2, _first_float(args.get("target_height_m", 1.15), 1.15)))
+        base_h = max(0.45, min(1.45, _first_float(args.get("target_height_m", 1.05), 1.05)))
+        aisle_hw = max(1.25, min(2.4, _first_float(args.get("aisle_half_width", 1.40), 1.40)))
         catalog = ("potted_plant_01", "fern_02", "calathea_orbifolia_01", "potted_plant_02")
         w = float(self.env.get("width", 6.4))
         d = float(self.env.get("depth", 5.8))
         placed: list[str] = []
         for i in range(count):
             if "back" in zone:
-                px = round(-0.42 * w + (i / max(count - 1, 1)) * (0.84 * w), 2)
-                py = round(0.36 * d + (0.18 if i % 2 == 0 else -0.12), 2)
+                px = round(-0.40 * w + (i / max(count - 1, 1)) * (0.80 * w), 2)
+                py = round(0.35 * d + (0.18 if i % 2 == 0 else -0.10), 2)
             else:
                 side = -1.0 if i % 2 == 0 else 1.0
                 row = i // 2
                 rows = max(1, (count + 1) // 2)
-                px = round(side * (0.31 * w + (0.05 * w if row % 2 == 1 else 0.0)), 2)
-                py = round(-0.26 * d + (row / max(rows - 1, 1)) * (0.58 * d), 2)
+                outer_x = max(aisle_hw + 0.15, min(0.36 * w, 2.15))
+                px = round(side * (aisle_hw + (outer_x - aisle_hw) * (0.25 if row % 2 == 0 else 0.85)), 2)
+                py = round(-0.24 * d + (row / max(rows - 1, 1)) * (0.58 * d), 2)
             sub_args = {
                 "name": f"{base_name}_{i + 1}",
                 "kind": "polyhaven",
                 "source": str(args.get("source") or catalog[i % len(catalog)]),
                 "xy": [px, py],
                 "z_base": 0.0,
-                "target_height_m": round(base_h * (0.85 + 0.15 * (i % 3)), 2),
+                "target_height_m": round(base_h * (0.86 + 0.12 * (i % 3)), 2),
                 "rot_z_deg": float((i * 67) % 360),
             }
             self.apply_upsert_object(sub_args)
@@ -655,6 +673,10 @@ class DeclarativeSceneGraph:
                 lines.append(f'_objs["{nm}"] = sl.add_bed("{nm}", xy={xy}, size=(1.75, 2.05, {max(0.45, min(0.75, th))}))')
             elif okind == "kitchen_island":
                 lines.append(f'_objs["{nm}"] = sl.add_kitchen_island("{nm}", xy={xy}, size=(2.25, 0.95, {max(0.85, min(1.05, th))}))')
+            elif okind == "cabinet_wall":
+                cw = max(3.4, min(float(w) * 0.82, obj["size"][0] if obj["size"][0] > 2.0 else 4.2))
+                cy = max(1.85, min(float(d) * 0.43, xy[1] if xy[1] > 1.2 else float(d) * 0.40))
+                lines.append(f'_objs["{nm}"] = sl.add_cabinet_wall("{nm}", xy=({xy[0]}, {round(cy, 2)}), width={round(cw, 2)}, height={max(2.15, min(2.65, th if th > 1.6 else 2.38))})')
             elif okind == "floor_lamp":
                 lines.append(f'_objs["{nm}"] = sl.add_floor_lamp("{nm}", xy={xy}, height={max(1.35, th)})')
             elif okind == "pendant_lamp":
@@ -695,12 +717,12 @@ Available Atomic Tools:
    - `kind`:
      * `"glb"` (`source` = `.glb` path or asset `name` from `generate_3d_asset`)
      * `"polyhaven"` (`source` in `"WoodenTable_01"`, `"round_wooden_table_01"`, `"CoffeeTable_01"`, `"industrial_coffee_table"`, `"metal_office_desk"`, `"ClassicNightstand_01"`, `"GreenChair_01"`, `"dining_chair_02"`, `"ArmChair_01"`, `"bar_chair_round_01"`, `"painted_wooden_bench"`, `"sofa_02"`, `"Shelf_01"`, `"modern_wooden_cabinet"`, `"desk_lamp_arm_01"`, `"brass_vase_03"`, `"ceramic_vase_01"`, `"potted_plant_01"`, `"calathea_orbifolia_01"`, `"fern_02"`, `"Lantern_01"`)
-     * Architectural/primitives: `"arch"`, `"pedestal"`, `"sphere"`, `"box"`, `"bed"`, `"kitchen_island"`, `"floor_lamp"`, `"pendant_lamp"`, `"rug"`, `"wall_art"`.
+     * Architectural/primitives: `"arch"`, `"pedestal"`, `"sphere"`, `"box"`, `"bed"`, `"kitchen_island"`, `"cabinet_wall"`, `"floor_lamp"`, `"pendant_lamp"`, `"rug"`, `"wall_art"`.
    - For tabletop/pedestal props, set `on_top_of="TableName"` so `z_base` snaps flush to the top surface with zero floating!
 4. `place_array(name, kind, source, start_xy, end_xy, count, target_height_m, rot_z_deg, color_rgb)`
-   - Places `count` (`2..8`) evenly spaced instances along a line (ideal for rows of bar stools, dining chairs, ceiling pendant lamps, or courtyard planters).
-5. `scatter_foliage(name, zone, count, target_height_m)`
-   - Populates `count` (`4..12`) lush potted plants/shrubs along `"aisle_borders"` or `"backdrop_trees"` for dense conservatories and outdoor gardens.
+   - Places `count` (`2..8`) evenly spaced instances along a line (ideal for rows of bar stools, dining chairs, ceiling pendant lamps, gallery pedestals, or courtyard planters).
+5. `scatter_foliage(name, zone, count, aisle_half_width, target_height_m)`
+   - Populates `count` (`4..12`) lush potted plants/shrubs along `"aisle_borders"` (keeping the central `[-aisle_half_width, +aisle_half_width]` walkway clear!) or `"backdrop_trees"` for dense conservatories and outdoor gardens.
 6. `remove_object(name)`
 7. `render_and_critique()`
    - Compiles the scene graph, renders `[1. TARGET PHOTO | 2. YOUR CAMERA RENDER | 3. TOP-DOWN BLUEPRINT]`, and reports exact colliding object pairs + visual diagnostics. Always call at the end of Turn 1 and after any layout edits!
