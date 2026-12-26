@@ -22,7 +22,8 @@ Minimal, fast CPU-only RL environment and verifiable 3D reward evaluator for tra
 - `train_phase10.py`, `train_phase11.py`, `train_phase14.py`, & `run_phase10_eval.py` — Multi-stage atomic/macro-tool SFT + unclipped (`1280–1408` token) real-photo & outdoor GRPO trainers and 12-scene `512×512` AgX Cycles evaluator (`100%` compile rate, best single-adapter `Mean R = 0.2470` on `Qwen2.5-VL-7B`, single seed).
 - `blender_env/tool_agent.py`, `train_tool_sft.py`, `run_tool_agent_eval.py` — Phase 9 autonomous `<tool_call>` VLM agent driving live `Tencent/Hunyuan3D-2` + PBR texture painting + headless Blender 4.2 Cycles.
 - `run_nano_banana_eval.py` & `run_hunyuan_scene_eval.py` — 12-scene `Nano Banana v2` photorealistic benchmark (4 In-Domain + 8 Out-of-Domain) with dense (up to 8/scene, hollow-arch-filtered) PBR-painted `Hunyuan3D-2` hero `.glb` generation and multi-turn visual-diff refinement (4-yaw calibration is present but not yet working — see docs).
-- `docs/NEXT_GEN_32B_ARCHITECTURE.md` — **Phases 1–14 post-mortem** (verified fixes, known defects, eval-noise caveats) and a **gated go/no-go plan** for deciding whether to train `Qwen2.5-VL-32B`.
+- `docs/NEXT_GEN_32B_ARCHITECTURE.md` — **Phases 1–14 post-mortem** (verified fixes, known defects, eval-noise caveats) and gated `32B` analysis.
+- `docs/SOTA_HYBRID_PLAN.md` — **Gated SOTA Hybrid Plan** combining `MoGe` 3D room-plane fitting, `SAM-2` + amodal completion, continuous ICP/silhouette 9-DoF pose registration, and VLM+RL Cycles inverse-rendering on the 600 cached S3 scenes, benchmarked against `BlenderGym`, `MIDI`, and `CAST`.
 - `docker/Dockerfile.vast` & `vast/` — Turnkey Vast.ai CUDA 12.4 + Headless Blender 4.2 LTS Docker image, GHCR publish workflow, and Vast.ai CLI deployment scripts.
 - `run_demo.py` — Streams real pairs from `CADCODER/GenCAD-Code` on Hugging Face and runs a 4-turn self-correcting CAD episode.
 
