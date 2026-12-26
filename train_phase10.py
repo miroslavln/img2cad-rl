@@ -504,21 +504,30 @@ def build_real_photo_atomic_grpo_dataset(
 ) -> Dataset:
     """Build a real-photograph GRPO dataset enriched with `Depth-Anything-V2-Metric` 3D priors."""
     print(f"[Phase 10 Stage B] Loading {num_photos} real photos from {hf_dataset_id} + computing Metric 3D Priors ...")
-    ds = load_dataset(hf_dataset_id, split="train")
-    indices = list(range(len(ds)))
-    random.Random(42).shuffle(indices)
+    try:
+        ds = load_dataset(hf_dataset_id, split="train", streaming=True)
+    except Exception:
+        ds = load_dataset(hf_dataset_id, split="train")
     prior_ext = MetricDepthPriorExtractor(mock_mode=False)
 
     records: list[dict[str, Any]] = []
-    for idx in indices:
-        if len(records) >= num_photos:
+    for idx, row in enumerate(ds):
+        if len(records) >= num_photos or idx >= num_photos * 4:
             break
-        row = ds[idx]
-        raw_im = row.get("image") or row.get("img")
-        if raw_im is None:
+        raw_im = row.get("images") or row.get("image") or row.get("img")
+        if isinstance(raw_im, list) and raw_im:
+            raw_im = raw_im[0]
+        if raw_im is None or not hasattr(raw_im, "convert"):
             continue
-        im = raw_im.convert("RGB").resize((image_size, image_size), Image.Resampling.LANCZOS)
-        caption = str(row.get("text") or row.get("caption") or row.get("prompt") or "Photorealistic interior room design.").strip()
+        rgb = raw_im.convert("RGB")
+        w, h = rgb.size
+        if min(w, h) < 128:
+            continue
+        side = min(w, h)
+        im = rgb.crop(((w - side) // 2, (h - side) // 2, (w + side) // 2, (h + side) // 2)).resize(
+            (image_size, image_size), Image.Resampling.LANCZOS
+        )
+        caption = str(row.get("prompt") or row.get("caption") or row.get("text") or "Photorealistic interior room design.").strip()
 
         prior = prior_ext.analyze_photo(im, detections=[], prompt_hint=caption)
         prior_text = format_geometry_prior_for_prompt(prior)
