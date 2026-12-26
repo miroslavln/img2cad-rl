@@ -1040,30 +1040,90 @@ def add_colonnade(
     xy: tuple[float, float] = (0.0, 1.2),
     count: int = 3,
     span: float = 1.9,
-    pillar_h: float = 2.55,
-    pillar_r: float = 0.22,
+    pillar_h: float = 2.25,
+    pillar_r: float = 0.21,
     lintel_h: float = 0.44,
     mat: Any = None,
+    rounded_arches: bool = True,
+    include_backdrop: bool = True,
 ) -> None:
-    """Build a multi-bay classical stone colonnade with grounded columns, capitals, and continuous entablature."""
+    """Build a multi-bay Mediterranean stone colonnade with semicircular Roman arches, sunlit courtyard backdrop, and front fill light."""
+    import bpy
+
+    sm = mat or pbr_mat(f"{name}_LimestoneMat", color=(0.84, 0.75, 0.59), roughness=0.72, polyhaven_tex="clay_plaster", uv_scale=1.1, tint_strength=0.45)
     total_w = count * span
     x0 = xy[0] - 0.5 * total_w
     base_h = 0.14
     cap_h = 0.12
     shaft_h = max(0.5, pillar_h - base_h - cap_h)
+
     for i in range(count + 1):
         px = x0 + i * span
-        add_box(f"{name}_Base{i}", xy=(px, xy[1]), size=(pillar_r * 2.5, pillar_r * 2.5, base_h), z_base=0.0, mat=mat, bevel=0.012)
-        add_cyl(f"{name}_Pillar{i}", xy=(px, xy[1]), radius=pillar_r, height=shaft_h, z_base=base_h, mat=mat, bevel=0.008)
-        add_box(f"{name}_Cap{i}", xy=(px, xy[1]), size=(pillar_r * 2.6, pillar_r * 2.6, cap_h), z_base=base_h + shaft_h, mat=mat, bevel=0.012)
+        add_box(f"{name}_Base{i}", xy=(px, xy[1]), size=(pillar_r * 2.4, pillar_r * 2.4, base_h), z_base=0.0, mat=sm, bevel=0.012)
+        add_cyl(f"{name}_Pillar{i}", xy=(px, xy[1]), radius=pillar_r, height=shaft_h, z_base=base_h, mat=sm, bevel=0.008)
+        add_box(f"{name}_Cap{i}", xy=(px, xy[1]), size=(pillar_r * 2.5, pillar_r * 2.5, cap_h), z_base=base_h + shaft_h, mat=sm, bevel=0.012)
+
+    arch_r = 0.5 * (span - pillar_r * 1.6)
+    depth_t = pillar_r * 2.35
+    crown_z = pillar_h + (arch_r if rounded_arches else 0.0) + 0.22
+
+    if rounded_arches and arch_r > 0.25:
+        n_voussoirs = 9
+        seg_len = (math.pi * arch_r) / n_voussoirs * 1.12
+        ring_thick = 0.22
+        for bi in range(count):
+            cx = x0 + (bi + 0.5) * span
+            for vi in range(n_voussoirs):
+                theta = math.pi * (vi + 0.5) / n_voussoirs
+                vx = cx - (arch_r + 0.45 * ring_thick) * math.cos(theta)
+                vz = pillar_h + (arch_r + 0.45 * ring_thick) * math.sin(theta)
+                bpy.ops.mesh.primitive_cube_add(
+                    size=1.0,
+                    location=(vx, xy[1], vz),
+                    scale=(seg_len, depth_t, ring_thick),
+                )
+                vo = bpy.context.active_object
+                vo.name = f"{name}_ArchRing{bi}_{vi}"
+                vo.rotation_euler = (0.0, theta - 0.5 * math.pi, 0.0)
+                _assign_mat(vo, sm)
+            # Spandrel piers above column capitals flanking the curved arch
+            for side_s, tag in ((-1.0, "L"), (1.0, "R")):
+                sx = cx + side_s * (0.5 * span - 0.16)
+                add_box(
+                    f"{name}_Spandrel{bi}{tag}",
+                    xy=(sx, xy[1]),
+                    size=(0.34, depth_t * 0.94, arch_r + 0.18),
+                    z_base=pillar_h,
+                    mat=sm,
+                    bevel=0.008,
+                )
+
     add_box(
         f"{name}_Entablature",
         xy=xy,
-        size=(total_w + pillar_r * 2.8, pillar_r * 2.6, lintel_h),
-        z_base=pillar_h,
-        mat=mat,
-        bevel=0.016,
+        size=(total_w + pillar_r * 3.0, depth_t * 1.08, lintel_h * 0.72),
+        z_base=crown_z,
+        mat=sm,
+        bevel=0.014,
     )
+
+    if include_backdrop:
+        villa_m = pbr_mat(f"{name}_VillaWallMat", color=(0.88, 0.78, 0.62), roughness=0.76, polyhaven_tex="plastered_wall", uv_scale=0.9, tint_strength=0.45)
+        roof_m = pbr_mat(f"{name}_TerraRoofMat", color=(0.68, 0.34, 0.20), roughness=0.65, polyhaven_tex="terracotta_floor_tiles", uv_scale=1.6, tint_strength=0.45)
+        by = xy[1] + 5.2
+        add_box(f"{name}_CourtyardBackVilla", xy=(xy[0], by), size=(total_w + 5.5, 0.35, 2.85), z_base=0.0, mat=villa_m, bevel=0.015)
+        add_box(f"{name}_CourtyardRoofCoping", xy=(xy[0], by - 0.12), size=(total_w + 5.7, 0.55, 0.18), z_base=2.85, mat=roof_m, bevel=0.012)
+        for tag, sx in (("L", -0.5 * total_w - 2.2), ("R", 0.5 * total_w + 2.2)):
+            add_box(f"{name}_CourtyardSideWall{tag}", xy=(xy[0] + sx, xy[1] + 2.4), size=(0.35, 6.2, 2.45), z_base=0.0, mat=villa_m, bevel=0.015)
+        # Warm front-fill courtyard bounce light so camera-facing columns are golden-lit instead of dark silhouettes
+        ld = bpy.data.lights.new(f"{name}_FrontSunFill", type="AREA")
+        ld.energy = 420.0
+        ld.color = (1.0, 0.93, 0.80)
+        ld.size = 6.0
+        lo = bpy.data.objects.new(f"{name}_FrontSunFill", ld)
+        bpy.context.scene.collection.objects.link(lo)
+        lo.location = (xy[0] + 1.8, xy[1] - 3.6, 3.2)
+        lo.rotation_euler = (math.radians(62.0), 0.0, math.radians(22.0))
 
 
 def add_bed(
@@ -1107,6 +1167,31 @@ def add_kitchen_island(
     return h
 
 
+def make_raked_gravel_mat(name: str = "ZenRakedGravelMat", color: tuple[float, float, float] = (0.78, 0.78, 0.76)):
+    """Create a procedural raked zen-garden gravel material with 3D wave bump ripples."""
+    import bpy
+
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    bsdf = nt.nodes["Principled BSDF"]
+    bsdf.inputs["Base Color"].default_value = (*color, 1.0)
+    bsdf.inputs["Roughness"].default_value = 0.88
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    wave = nt.nodes.new("ShaderNodeTexWave")
+    wave.wave_type = "RINGS"
+    wave.rings_direction = "Z"
+    wave.inputs["Scale"].default_value = 16.0
+    wave.inputs["Distortion"].default_value = 1.2
+    bump = nt.nodes.new("ShaderNodeBump")
+    bump.inputs["Strength"].default_value = 0.42
+    bump.inputs["Distance"].default_value = 0.03
+    nt.links.new(tc.outputs["Object"], wave.inputs["Vector"])
+    nt.links.new(wave.outputs["Fac"], bump.inputs["Height"])
+    nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+    return mat
+
+
 def add_shoji_wall(
     name: str = "ShojiWall",
     xy: tuple[float, float] = (0.0, 2.35),
@@ -1115,20 +1200,44 @@ def add_shoji_wall(
     z_base: float = 0.0,
     wood_mat: Any = None,
     paper_mat: Any = None,
+    include_eave_and_canopy: bool = True,
     **_extra: Any,
 ) -> None:
-    """Build a traditional Japanese shoji sliding-screen wall with cedar lattice mullions and glowing rice-paper panels."""
-    wm = wood_mat or pbr_mat(f"{name}_WoodMat", color=(0.48, 0.30, 0.16), roughness=0.48, polyhaven_tex="wood_floor_deck", uv_scale=1.5, tint_strength=0.35)
-    pm = paper_mat or pbr_mat(f"{name}_PaperMat", color=(0.96, 0.94, 0.88), roughness=0.82, emission_strength=0.35)
+    """Build a traditional Japanese shoji pavilion wall with overhanging timber roof eave and lush garden tree canopy backdrop."""
+    wm = wood_mat or pbr_mat(f"{name}_WoodMat", color=(0.42, 0.26, 0.14), roughness=0.48, polyhaven_tex="wood_floor_deck", uv_scale=1.5, tint_strength=0.35)
+    dark_roof_m = pbr_mat(f"{name}_RoofMat", color=(0.16, 0.14, 0.13), roughness=0.62)
+    pm = paper_mat or pbr_mat(f"{name}_PaperMat", color=(0.96, 0.93, 0.85), roughness=0.82, emission_strength=0.45)
     add_box(f"{name}_Panel", xy=xy, size=(width, 0.05, height), z_base=z_base, mat=pm)
-    add_box(f"{name}_TopRail", xy=xy, size=(width + 0.08, 0.09, 0.09), z_base=z_base + height - 0.09, mat=wm)
-    add_box(f"{name}_BotRail", xy=xy, size=(width + 0.08, 0.09, 0.08), z_base=z_base, mat=wm)
+    add_box(f"{name}_TopRail", xy=xy, size=(width + 0.12, 0.11, 0.10), z_base=z_base + height - 0.10, mat=wm)
+    add_box(f"{name}_BotRail", xy=xy, size=(width + 0.12, 0.11, 0.08), z_base=z_base, mat=wm)
     for i in range(7):
         vx = xy[0] - 0.5 * width + i * (width / 6.0)
-        add_box(f"{name}_VBar{i}", xy=(vx, xy[1] - 0.02), size=(0.035, 0.04, height), z_base=z_base, mat=wm)
+        add_box(f"{name}_VBar{i}", xy=(vx, xy[1] - 0.02), size=(0.04, 0.045, height), z_base=z_base, mat=wm)
     for j in range(1, 6):
         hz = z_base + j * (height / 6.0)
         add_box(f"{name}_HBar{j}", xy=(xy[0], xy[1] - 0.02), size=(width, 0.035, 0.028), z_base=hz, mat=wm)
+
+    if include_eave_and_canopy:
+        # Cantilevered Japanese timber roof eave + rafters
+        add_box(f"{name}_RoofEave", xy=(xy[0], xy[1] - 0.35), size=(width + 1.2, 1.35, 0.14), z_base=z_base + height, mat=dark_roof_m, bevel=0.015)
+        for ri in range(7):
+            rx = xy[0] - 0.5 * width + ri * (width / 6.0)
+            add_box(f"{name}_RoofRafter{ri}", xy=(rx, xy[1] - 0.32), size=(0.06, 1.25, 0.08), z_base=z_base + height - 0.08, mat=wm)
+        # Side garden timber wall + lush green forest tree canopy rising behind the pavilion roof
+        add_box(f"{name}_GardenWallR", xy=(xy[0] + 0.5 * width + 0.8, xy[1] - 0.6), size=(1.8, 0.18, 1.95), z_base=0.0, mat=wm)
+        leaf_dark = pbr_mat(f"{name}_CanopyDarkMat", color=(0.14, 0.28, 0.12), roughness=0.78)
+        leaf_mid = pbr_mat(f"{name}_CanopyMidMat", color=(0.22, 0.38, 0.16), roughness=0.74)
+        trunk_m = pbr_mat(f"{name}_TrunkMat", color=(0.28, 0.20, 0.14), roughness=0.82)
+        tree_specs = [
+            (-2.2, xy[1] + 1.8, 3.4, 1.35, leaf_dark),
+            (-0.4, xy[1] + 2.2, 3.8, 1.55, leaf_mid),
+            (1.5, xy[1] + 1.7, 3.3, 1.40, leaf_dark),
+            (2.6, xy[1] + 0.9, 2.9, 1.15, leaf_mid),
+        ]
+        for ti, (tx, ty, tz, tr, lmat) in enumerate(tree_specs):
+            add_cyl(f"{name}_WindowTreeTrunk{ti}", xy=(tx, ty), radius=0.11, height=tz * 0.72, z_base=0.0, mat=trunk_m)
+            add_sphere(f"{name}_WindowTreeCrownA{ti}", xy=(tx, ty), radius=tr, z_base=tz - tr * 1.1, mat=lmat)
+            add_sphere(f"{name}_WindowTreeCrownB{ti}", xy=(tx + 0.45, ty - 0.2), radius=tr * 0.78, z_base=tz - tr * 0.85, mat=leaf_mid)
 
 
 def add_glass_conservatory(
@@ -1138,30 +1247,67 @@ def add_glass_conservatory(
     height: float = 3.6,
     floor_mat: Any = None,
     iron_mat: Any = None,
+    include_border_plants: bool = True,
     **_extra: Any,
 ) -> None:
-    """Build an airy wrought-iron and bright glass botanical conservatory with arched iron ribs and stone floor."""
-    fm = floor_mat or pbr_mat(f"{name}_FloorMat", color=(0.62, 0.60, 0.55), roughness=0.68, polyhaven_tex="monastery_stone_floor", uv_scale=0.8, tint_strength=0.30)
-    im = iron_mat or pbr_mat(f"{name}_IronMat", color=(0.12, 0.14, 0.13), metallic=0.82, roughness=0.34)
-    glass_m = pbr_mat(f"{name}_GlassMat", color=(0.92, 0.96, 0.94), roughness=0.12, emission_strength=1.8)
+    """Build a Victorian barrel-vaulted wrought-iron & glass botanical conservatory with lush potted plant borders."""
+    import bpy
 
-    add_floor(f"{name}_RoomFloor", size=(width + 1.0, depth + 1.0), mat=fm)
+    fm = floor_mat or pbr_mat(f"{name}_FloorMat", color=(0.56, 0.54, 0.50), roughness=0.68, polyhaven_tex="monastery_stone_floor", uv_scale=0.8, tint_strength=0.30)
+    im = iron_mat or pbr_mat(f"{name}_IronMat", color=(0.11, 0.14, 0.12), metallic=0.82, roughness=0.34)
+    glass_m = pbr_mat(f"{name}_GlassMat", color=(0.90, 0.95, 0.92), roughness=0.10, emission_strength=1.15)
+
+    add_floor(f"{name}_RoomFloor", size=(width + 1.4, depth + 1.4), mat=fm)
     half_w = 0.5 * width
     back_y = 0.45 * depth
     side_cy = back_y - 0.5 * depth
+    eave_h = height * 0.64
+    vault_r = half_w
 
-    # Translucent bright daylight glass walls + wrought-iron structural columns & horizontal muntins
-    add_box(f"{name}_WindowPaneBack", xy=(0.0, back_y), size=(width, 0.03, height), z_base=0.0, mat=glass_m)
-    add_box(f"{name}_WindowPaneLeft", xy=(-half_w, side_cy), size=(0.03, depth, height), z_base=0.0, mat=glass_m)
-    add_box(f"{name}_WindowPaneRight", xy=(half_w, side_cy), size=(0.03, depth, height), z_base=0.0, mat=glass_m)
-    for bi in range(5):
-        by = back_y - bi * (depth / 4.0)
-        add_box(f"{name}_WindowRibL{bi}", xy=(-half_w + 0.04, by), size=(0.08, 0.08, height), z_base=0.0, mat=im)
-        add_box(f"{name}_WindowRibR{bi}", xy=(half_w - 0.04, by), size=(0.08, 0.08, height), z_base=0.0, mat=im)
-        add_box(f"{name}_WindowBeam{bi}", xy=(0.0, by), size=(width, 0.07, 0.08), z_base=height - 0.08, mat=im)
-    for xi in range(5):
-        bx = -half_w + xi * (width / 4.0)
-        add_box(f"{name}_WindowBackPost{xi}", xy=(bx, back_y - 0.04), size=(0.07, 0.07, height), z_base=0.0, mat=im)
+    # Bright daylight glass side/back walls
+    add_box(f"{name}_WindowPaneBack", xy=(0.0, back_y), size=(width, 0.025, eave_h), z_base=0.0, mat=glass_m)
+    add_box(f"{name}_WindowPaneLeft", xy=(-half_w, side_cy), size=(0.025, depth, eave_h), z_base=0.0, mat=glass_m)
+    add_box(f"{name}_WindowPaneRight", xy=(half_w, side_cy), size=(0.025, depth, eave_h), z_base=0.0, mat=glass_m)
+
+    # Wrought-iron vertical columns + curved semicircular barrel-vault roof ribs!
+    n_bays = 6
+    n_arc = 10
+    arc_seg = (math.pi * vault_r) / n_arc * 1.08
+    for bi in range(n_bays):
+        by = back_y - bi * (depth / (n_bays - 1))
+        add_box(f"{name}_WindowRibL{bi}", xy=(-half_w + 0.04, by), size=(0.07, 0.07, eave_h), z_base=0.0, mat=im)
+        add_box(f"{name}_WindowRibR{bi}", xy=(half_w - 0.04, by), size=(0.07, 0.07, eave_h), z_base=0.0, mat=im)
+        for ai in range(n_arc):
+            theta = math.pi * (ai + 0.5) / n_arc
+            ax = -vault_r * math.cos(theta)
+            az = eave_h + (height - eave_h) * math.sin(theta)
+            bpy.ops.mesh.primitive_cube_add(size=1.0, location=(ax, by, az), scale=(arc_seg, 0.06, 0.06))
+            ao = bpy.context.active_object
+            ao.name = f"{name}_WindowVaultRib{bi}_{ai}"
+            ao.rotation_euler = (0.0, (theta - 0.5 * math.pi) * 0.65, 0.0)
+            _assign_mat(ao, im)
+    # Ridge purlins running lengthwise along the glass dome
+    for pi, frac in enumerate((0.25, 0.5, 0.75)):
+        th = math.pi * frac
+        px = -vault_r * math.cos(th)
+        pz = eave_h + (height - eave_h) * math.sin(th)
+        add_box(f"{name}_WindowPurlin{pi}", xy=(px, side_cy), size=(0.05, depth, 0.05), z_base=pz, mat=im)
+    for xi in range(7):
+        bx = -half_w + xi * (width / 6.0)
+        add_box(f"{name}_WindowBackPost{xi}", xy=(bx, back_y - 0.04), size=(0.06, 0.06, eave_h), z_base=0.0, mat=im)
+
+    if include_border_plants:
+        # Populate lush flanking terracotta & tropical foliage aisles (named with `WindowBorderPlant` so structural tag keeps physics clean)
+        plant_catalog = ("potted_plant_01", "fern_02", "calathea_orbifolia_01", "potted_plant_02")
+        border_slots = [
+            (-1.95, -1.35, 1.05, 15), (-2.35, -0.55, 1.45, 70), (-1.80, 0.20, 0.92, 140),
+            (-2.25, 1.05, 1.55, 210), (-1.85, 1.85, 1.15, 295), (-2.40, 2.45, 1.65, 40),
+            (1.95, -1.35, 1.10, 45), (2.35, -0.55, 1.50, 120), (1.80, 0.20, 0.95, 200),
+            (2.25, 1.05, 1.58, 260), (1.85, 1.85, 1.12, 320), (2.40, 2.45, 1.62, 85),
+        ]
+        for idx, (px, py, ph, prot) in enumerate(border_slots):
+            pid = plant_catalog[idx % len(plant_catalog)]
+            place_asset(pid, name=f"{name}_WindowPlant{idx}", xy=(px, py), z_base=0.0, target_height=ph, rot_z_deg=prot)
 
 
 def add_wall_art(

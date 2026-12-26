@@ -89,7 +89,7 @@ def evaluate_phase10_benchmark(
         prompt_str = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
         inputs = processor(text=[prompt_str], images=images, return_tensors="pt")
         inputs = {k: (v.to(device) if hasattr(v, "to") else v) for k, v in inputs.items()}
-        kwargs: dict[str, Any] = {"max_new_tokens": 1152}
+        kwargs: dict[str, Any] = {"max_new_tokens": 1408}
         if temp > 0.0:
             kwargs.update({"do_sample": True, "temperature": temp, "top_p": 0.92})
         else:
@@ -158,6 +158,12 @@ def evaluate_phase10_benchmark(
                         mutated = True
                     elif c["name"] == "upsert_object":
                         session.graph.apply_upsert_object(c["arguments"])
+                        mutated = True
+                    elif c["name"] == "place_array":
+                        session.graph.apply_place_array(c["arguments"])
+                        mutated = True
+                    elif c["name"] == "scatter_foliage":
+                        session.graph.apply_scatter_foliage(c["arguments"])
                         mutated = True
                     elif c["name"] == "remove_object":
                         session.graph.apply_remove_object(str(c["arguments"].get("name", "")))

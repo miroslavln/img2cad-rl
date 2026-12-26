@@ -66,8 +66,10 @@ def _detect_hero_objects_vlm(
     device = next(model.parameters()).device
 
     det_prompt = (
-        "Identify the 2 to 4 most prominent freestanding furniture, sculpture, lamp, or plant objects in this photo "
-        "(do NOT include floors, walls, ceilings, or windows). "
+        "Identify up to 8 individual freestanding furniture, cabinet, island, stool, chair, table, bed, sculpture, "
+        "plinth, lamp, or potted plant objects in this photo. "
+        "IMPORTANT: Detect each chair/stool/plant individually (do NOT group multiple stools into one box), and "
+        "do NOT include floors, walls, ceilings, windows, or hollow architectural arches/columns/doors. "
         "Return ONLY a JSON array where each item has:\n"
         '  {"label": "short_snake_case_name", "bbox_2d": [x1, y1, x2, y2], "est_height_m": 0.85}\n'
         "where bbox_2d coordinates are integers in [0, 1000] (x1,y1=top-left, x2,y2=bottom-right)."
@@ -93,7 +95,7 @@ def _detect_hero_objects_vlm(
         inputs = processor(text=[prompt_str], images=[im], return_tensors="pt")
         inputs = {k: (v.to(device) if hasattr(v, "to") else v) for k, v in inputs.items()}
         with torch.inference_mode():
-            out_ids = model.generate(**inputs, max_new_tokens=384, do_sample=False)
+            out_ids = model.generate(**inputs, max_new_tokens=640, do_sample=False)
         raw = processor.decode(out_ids[0, inputs["input_ids"].shape[1] :], skip_special_tokens=True)
 
         parsed: list[dict[str, Any]] = []
@@ -147,8 +149,12 @@ def _detect_hero_objects_vlm(
                         }
                     )
 
+        _HOLLOW_ARCH_TOKENS = ("arch", "lintel", "colonnade", "pillar", "column", "wall", "window", "ceiling", "floor", "shoji", "door", "pendant")
         scene_objs: list[dict[str, Any]] = []
-        for idx, item in enumerate(parsed[:4]):
+        for idx, item in enumerate(parsed[:8]):
+            raw_lbl = str(item.get("label", f"obj_{idx}")).lower()
+            if any(ht in raw_lbl for ht in _HOLLOW_ARCH_TOKENS):
+                continue
             bbox = item.get("bbox_2d")
             if not isinstance(bbox, list) or len(bbox) != 4:
                 continue
@@ -339,40 +345,36 @@ from blender_env import scene_lib as sl
 
 jobs = json.loads(Path({str(manifest_p)!r}).read_text(encoding="utf-8"))
 scene = bpy.context.scene
-scene.render.engine = "BLENDER_EEVEE_NEXT" if "BLENDER_EEVEE_NEXT" in [e.identifier for e in bpy.types.RenderSettings.bl_rna.properties["engine"].enum_items] else "CYCLES"
-if scene.render.engine == "CYCLES":
-    scene.cycles.samples = 6
+scene.render.engine = "CYCLES"
+scene.cycles.samples = 4
+try:
+    prefs = bpy.context.preferences.addons["cycles"].preferences
+    for btype in ("CUDA", "OPTIX"):
+        prefs.compute_device_type = btype
+        prefs.get_devices()
+        if any(d.type == btype for d in prefs.devices):
+            for d in prefs.devices:
+                d.use = (d.type == btype)
+            scene.cycles.device = "GPU"
+            break
+except Exception:
+    pass
 scene.render.resolution_x = 160
 scene.render.resolution_y = 160
 scene.render.film_transparent = True
 scene.render.image_settings.file_format = "PNG"
 scene.render.image_settings.color_mode = "RGBA"
 
-for job in jobs:
-    bpy.ops.wm.read_factory_settings(use_empty=True)
-    scene = bpy.context.scene
-    scene.render.engine = "CYCLES"
-    scene.cycles.samples = 4
-    try:
-        prefs = bpy.context.preferences.addons["cycles"].preferences
-        for btype in ("CUDA", "OPTIX"):
-            prefs.compute_device_type = btype
-            prefs.get_devices()
-            if any(d.type == btype for d in prefs.devices):
-                for d in prefs.devices:
-                    d.use = (d.type == btype)
-                scene.cycles.device = "GPU"
-                break
-    except Exception:
-        pass
-    scene.render.resolution_x = 160
-    scene.render.resolution_y = 160
-    scene.render.film_transparent = True
-    scene.render.image_settings.file_format = "PNG"
-    scene.render.image_settings.color_mode = "RGBA"
-    sl.set_hdri("studio_small_09", strength=1.15, sun_energy=2.5)
-    sl.set_camera(location=(0.0, -2.35, 1.05), target=(0.0, 0.0, 0.48), lens=42)
-    obj = sl.place_glb(job["glb_path"], name=job["key"], xy=(0.0, 0.0), z_base=0.0, target_height=1.0, rot_z_deg=0.0)
+for o in list(bpy.data.objects):
+    bpy.data.objects.remove(o, do_unlink=True)
+sl.set_hdri("studio_small_09", strength=1.15, sun_energy=2.5)
+sl.set_camera(location=(0.0, -2.35, 1.05), target=(0.0, 0.0, 0.48), lens=42)
+
+for idx, job in enumerate(jobs):
+    for o in list(bpy.data.objects):
+        if o.type == "MESH":
+            bpy.data.objects.remove(o, do_unlink=True)
+    obj = sl.place_glb(job["glb_path"], name=f"Calib_{{idx}}", xy=(0.0, 0.0), z_base=0.0, target_height=1.0, rot_z_deg=0.0)
     for yaw in (0, 90, 180, 270):
         obj.rotation_euler = (0.0, 0.0, math.radians(yaw))
         bpy.context.view_layer.update()

@@ -16,30 +16,32 @@ from PIL import Image
 
 
 class MetricDepthPriorExtractor:
-    """Lazy wrapper around `depth-anything/Depth-Anything-V2-Metric-Indoor-Small-hf` with CPU offload & geometric fallback."""
+    """Lazy wrapper around `Depth-Anything-V2-Metric-{Indoor,Outdoor}-Small-hf` with CPU offload & geometric fallback."""
 
-    MODEL_ID = "depth-anything/Depth-Anything-V2-Metric-Indoor-Small-hf"
+    INDOOR_MODEL_ID = "depth-anything/Depth-Anything-V2-Metric-Indoor-Small-hf"
+    OUTDOOR_MODEL_ID = "depth-anything/Depth-Anything-V2-Metric-Outdoor-Small-hf"
 
     def __init__(self, mock_mode: bool = False) -> None:
         self.mock_mode = mock_mode
-        self._pipe: Any = None
-        self._failed = False
+        self._pipes: dict[str, Any] = {}
+        self._failed: set[str] = set()
 
-    def _predict_depth_m(self, image: Image.Image) -> np.ndarray:
+    def _predict_depth_m(self, image: Image.Image, is_outdoor: bool = False) -> np.ndarray:
         w, h = image.size
-        if not self.mock_mode and not self._failed:
+        model_id = self.OUTDOOR_MODEL_ID if is_outdoor else self.INDOOR_MODEL_ID
+        if not self.mock_mode and model_id not in self._failed:
             try:
                 import torch
                 from transformers import pipeline
 
-                if self._pipe is None:
+                if model_id not in self._pipes:
                     device = 0 if torch.cuda.is_available() else -1
-                    self._pipe = pipeline(
+                    self._pipes[model_id] = pipeline(
                         task="depth-estimation",
-                        model=self.MODEL_ID,
+                        model=model_id,
                         device=device,
                     )
-                out = self._pipe(image.convert("RGB"))
+                out = self._pipes[model_id](image.convert("RGB"))
                 pred = out.get("predicted_depth")
                 if pred is not None:
                     if hasattr(pred, "detach"):
@@ -50,27 +52,26 @@ class MetricDepthPriorExtractor:
                         arr = arr[0]
                     depth_im = Image.fromarray(arr).resize((w, h), Image.Resampling.BILINEAR)
                     d = np.asarray(depth_im, dtype=np.float32)
-                    # Normalize if relative model returned disparity instead of metric meters
-                    if float(np.nanmax(d)) > 50.0 or float(np.nanmedian(d)) < 0.2:
+                    max_clip = 22.0 if is_outdoor else 11.0
+                    if float(np.nanmax(d)) > 60.0 or float(np.nanmedian(d)) < 0.2:
                         d_min, d_max = float(np.nanpercentile(d, 5)), float(np.nanpercentile(d, 95))
                         norm = np.clip((d - d_min) / max(d_max - d_min, 1e-4), 0.0, 1.0)
-                        d = 1.4 + norm * 4.4
-                    return np.clip(d, 0.8, 12.0)
+                        d = (1.8 + norm * 7.5) if is_outdoor else (1.4 + norm * 4.4)
+                    return np.clip(d, 0.8, max_clip)
             except Exception as exc:
-                print(f"[MetricDepthPrior] Falling back to perspective depth prior ({exc})")
-                self._failed = True
+                print(f"[MetricDepthPrior] Falling back from {model_id} to perspective depth prior ({exc})")
+                self._failed.add(model_id)
 
-        # Deterministic perspective room depth prior (near floor at bottom ~1.8m, back wall ~5.2m)
         yy = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
         xx = np.linspace(-1.0, 1.0, w, dtype=np.float32)[None, :]
-        floor_d = 5.2 - 3.1 * np.clip((yy - 0.45) / 0.55, 0.0, 1.0)
+        far_base = 7.4 if is_outdoor else 5.2
+        floor_d = far_base - 3.6 * np.clip((yy - 0.45) / 0.55, 0.0, 1.0)
         wall_curve = 0.35 * (1.0 - xx**2)
-        return np.clip(floor_d + wall_curve, 1.2, 7.5).astype(np.float32)
+        return np.clip(floor_d + wall_curve, 1.2, 12.0).astype(np.float32)
 
     def offload(self) -> None:
-        if self._pipe is not None:
-            del self._pipe
-            self._pipe = None
+        if self._pipes:
+            self._pipes.clear()
             gc.collect()
             try:
                 import torch
@@ -90,7 +91,6 @@ class MetricDepthPriorExtractor:
         rgb = image.convert("RGB")
         w, h = rgb.size
         arr = np.asarray(rgb, dtype=np.float32) / 255.0
-        depth = self._predict_depth_m(rgb)
 
         low_prompt = prompt_hint.lower()
         is_conservatory = any(k in low_prompt for k in ("conservatory", "greenhouse", "glasshouse"))
@@ -99,6 +99,7 @@ class MetricDepthPriorExtractor:
         is_outdoor = is_colonnade or is_zen_patio or any(
             k in low_prompt for k in ("courtyard", "patio", "garden", "outdoor", "plaza")
         )
+        depth = self._predict_depth_m(rgb, is_outdoor=is_outdoor)
         if is_conservatory:
             env_kind = "conservatory"
         elif is_colonnade:

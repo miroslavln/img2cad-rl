@@ -286,8 +286,15 @@ class DeclarativeSceneGraph:
     auto_resolve_collisions: bool = True
 
     def _match_registered_glb_entry(self, obj_name: str, source_str: str, cur_kind: str) -> Optional[dict[str, Any]]:
-        """Fuzzy-match an object against the scene's bespoke PBR-painted Hunyuan3D-2 `.glb` entries."""
-        if cur_kind in ("rug", "wall_art", "pendant_lamp", "arch"):
+        """Fuzzy-match an object against the scene's bespoke PBR-painted Hunyuan3D-2 `.glb` entries.
+
+        Strictly excludes hollow architectural portals (`arch`, `lintel`, `colonnade`, `shoji`, `wall`) and ceiling
+        pendants so hollow openings are never filled with solid Hunyuan3D-2 meshes and pendants hang from the ceiling.
+        """
+        low_all = f"{obj_name} {source_str} {cur_kind}".lower()
+        if cur_kind in ("rug", "wall_art", "pendant_lamp", "arch", "kitchen_island"):
+            return None
+        if any(k in low_all for k in ("arch", "lintel", "colonnade", "pillar", "column", "shoji", "pendant", "chandelier", "wall_art")):
             return None
         if source_str.endswith(".glb") and Path(source_str).exists():
             for e in self.glb_entries:
@@ -449,11 +456,17 @@ class DeclarativeSceneGraph:
         if "source" in args and args["source"] is not None:
             cur["source"] = str(args["source"]).strip()
 
-        # Guard against mismatched Poly Haven IDs like name='desk' + source='desk_lamp_arm_01'
+        # Guard against mismatched Poly Haven IDs & auto-route hollow arches and ceiling pendants!
         low_nm = name.lower()
         low_src = str(cur.get("source", "")).lower()
         if "desk" in low_nm and "lamp" not in low_nm and "lamp" in low_src:
             cur["source"] = "metal_office_desk"
+        if any(k in low_nm or k in low_src for k in ("pendant", "chandelier")):
+            cur["kind"] = "pendant_lamp"
+        elif any(k in low_nm for k in ("arch_lintel", "stone_arch", "limestone_arch")) or low_nm == "arch":
+            cur["kind"] = "arch"
+            if cur["size"][0] < 1.6:
+                cur["size"] = (2.1, 0.5, max(2.2, cur["target_height_m"]))
 
         is_new_obj = name not in self.objects
         # Priority auto-bind to the scene's bespoke PBR-painted Hunyuan3D-2 `.glb` whenever a hero match exists!
@@ -503,6 +516,57 @@ class DeclarativeSceneGraph:
         self.objects[name] = cur
         return {"ok": True, "object": cur, "total_objects": len(self.objects)}
 
+    def apply_place_array(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Place `count` (`2..8`) evenly spaced instances along `start_xy -> end_xy` (e.g. bar stools, chairs, pendants, planters)."""
+        base_name = _safe_ident(str(args.get("name", "RowItem")))
+        count = max(2, min(8, int(_first_float(args.get("count", 3), 3))))
+        s_xy = _clamp_xy(args.get("start_xy", [-0.8, 0.0]), (-0.8, 0.0))
+        e_xy = _clamp_xy(args.get("end_xy", [0.8, 0.0]), (0.8, 0.0))
+        placed: list[str] = []
+        for idx in range(count):
+            t = idx / max(count - 1, 1)
+            ix = round(s_xy[0] + t * (e_xy[0] - s_xy[0]), 3)
+            iy = round(s_xy[1] + t * (e_xy[1] - s_xy[1]), 3)
+            sub_args = dict(args)
+            sub_args["name"] = f"{base_name}_{idx + 1}"
+            sub_args["xy"] = [ix, iy]
+            self.apply_upsert_object(sub_args)
+            placed.append(sub_args["name"])
+        return {"ok": True, "placed": placed, "total_objects": len(self.objects)}
+
+    def apply_scatter_foliage(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Populate lush flanking plant borders or garden greenery in 1 call for dense conservatories/patios."""
+        base_name = _safe_ident(str(args.get("name", "Foliage")))
+        count = max(2, min(12, int(_first_float(args.get("count", 6), 6))))
+        zone = str(args.get("zone", "aisle_borders")).lower()
+        base_h = max(0.45, min(2.2, _first_float(args.get("target_height_m", 1.15), 1.15)))
+        catalog = ("potted_plant_01", "fern_02", "calathea_orbifolia_01", "potted_plant_02")
+        w = float(self.env.get("width", 6.4))
+        d = float(self.env.get("depth", 5.8))
+        placed: list[str] = []
+        for i in range(count):
+            if "back" in zone:
+                px = round(-0.42 * w + (i / max(count - 1, 1)) * (0.84 * w), 2)
+                py = round(0.36 * d + (0.18 if i % 2 == 0 else -0.12), 2)
+            else:
+                side = -1.0 if i % 2 == 0 else 1.0
+                row = i // 2
+                rows = max(1, (count + 1) // 2)
+                px = round(side * (0.31 * w + (0.05 * w if row % 2 == 1 else 0.0)), 2)
+                py = round(-0.26 * d + (row / max(rows - 1, 1)) * (0.58 * d), 2)
+            sub_args = {
+                "name": f"{base_name}_{i + 1}",
+                "kind": "polyhaven",
+                "source": str(args.get("source") or catalog[i % len(catalog)]),
+                "xy": [px, py],
+                "z_base": 0.0,
+                "target_height_m": round(base_h * (0.85 + 0.15 * (i % 3)), 2),
+                "rot_z_deg": float((i * 67) % 360),
+            }
+            self.apply_upsert_object(sub_args)
+            placed.append(sub_args["name"])
+        return {"ok": True, "placed": placed, "total_objects": len(self.objects)}
+
     def apply_remove_object(self, name: str) -> dict[str, Any]:
         key = _safe_ident(name)
         removed = self.objects.pop(key, None) is not None
@@ -511,10 +575,12 @@ class DeclarativeSceneGraph:
     def compile_to_python(self) -> str:
         """Deterministically emit clean, guaranteed-syntactically-valid `scene_lib` Python code."""
         e = self.env
+        is_ext = e["kind"] in ("outdoor", "zen_patio", "colonnade", "conservatory")
+        sun_rot_arg = ", sun_rot_deg=(48, -18, 26)" if is_ext else ""
         lines = [
             "import scene_lib as sl",
             "",
-            f'sl.set_hdri("{e["hdri"]}", strength={e["hdri_strength"]}, sun_energy={e["sun_energy"]})',
+            f'sl.set_hdri("{e["hdri"]}", strength={e["hdri_strength"]}, sun_energy={e["sun_energy"]}{sun_rot_arg})',
             f"sl.set_camera(location={tuple(e['cam_loc'])}, target={tuple(e['cam_target'])}, lens={e['lens']}, dof_fstop=5.6)",
             "",
             f'm_floor = sl.pbr_mat("FloorMat", color={tuple(e["floor_rgb"])}, roughness={e["floor_roughness"]}, polyhaven_tex="{e["floor_tex"]}", uv_scale=1.0, tint_strength=0.40)',
@@ -526,15 +592,16 @@ class DeclarativeSceneGraph:
         if kind == "conservatory":
             lines.append(f'sl.add_glass_conservatory(name="Conservatory", width={w}, depth={d}, height={h}, floor_mat=m_floor)')
         elif kind == "zen_patio":
-            lines.append(f'sl.add_floor("PatioGround", size=({max(10.0, w * 1.6)}, {max(10.0, d * 1.6)}), mat=m_floor)')
-            lines.append(f'sl.add_box("WoodenDeck", xy=(-1.3, 0.0), size=(2.2, {round(d * 0.85, 2)}, 0.22), z_base=0.0, mat=sl.pbr_mat("DeckWood", color=(0.48, 0.31, 0.18), roughness=0.48, polyhaven_tex="wood_floor_deck"))')
-            lines.append(f'sl.add_shoji_wall(name="ShojiWall", xy=(0.0, {round(d * 0.38, 2)}), width={round(w * 0.9, 2)}, height=2.55)')
+            lines.append(f'm_gravel = sl.make_raked_gravel_mat("ZenGravelMat", color={tuple(e["floor_rgb"])})')
+            lines.append(f'sl.add_floor("PatioGround", size=({max(24.0, w * 3.0)}, {max(24.0, d * 3.0)}), mat=m_gravel)')
+            lines.append(f'sl.add_box("WoodenDeck", xy=(-1.85, -0.15), size=(1.85, {round(d * 0.88, 2)}, 0.22), z_base=0.0, mat=sl.pbr_mat("DeckWood", color=(0.48, 0.31, 0.18), roughness=0.48, polyhaven_tex="wood_floor_deck"))')
+            lines.append(f'sl.add_shoji_wall(name="ShojiWall", xy=(0.0, {round(d * 0.40, 2)}), width={round(w * 0.92, 2)}, height=2.55)')
         elif kind == "colonnade":
-            lines.append(f'sl.add_floor("CourtyardFloor", size=({max(12.0, w * 1.8)}, {max(12.0, d * 1.8)}), mat=m_floor)')
-            lines.append(f'sl.add_colonnade(name="StoneColonnade", xy=(0.0, 0.95), count=3, span=1.85, pillar_h=2.55, mat=m_wall)')
+            lines.append(f'sl.add_floor("CourtyardFloor", size=({max(28.0, w * 3.2)}, {max(28.0, d * 3.2)}), mat=m_floor)')
+            lines.append(f'sl.add_colonnade(name="StoneColonnade", xy=(0.0, 1.05), count=3, span=1.90, pillar_h=2.20, mat=m_wall)')
         elif kind == "outdoor":
-            lines.append(f'sl.add_floor("OutdoorGround", size=({max(12.0, w * 1.8)}, {max(12.0, d * 1.8)}), mat=m_floor)')
-            lines.append(f'sl.add_box("BackdropWall", xy=(0.0, {round(d * 0.58, 2)}), size=({max(12.0, w * 1.8)}, 0.35, 1.15), z_base=0.0, mat=m_wall, bevel=0.02)')
+            lines.append(f'sl.add_floor("OutdoorGround", size=({max(32.0, w * 3.5)}, {max(32.0, d * 3.5)}), mat=m_floor)')
+            lines.append(f'sl.add_box("BackdropWall", xy=(0.0, {round(d * 0.65, 2)}), size=({max(24.0, w * 2.6)}, 0.35, 1.25), z_base=0.0, mat=m_wall, bevel=0.02)')
         else:
             lines.append(
                 f'sl.add_room(width={w}, depth={d}, height={h}, floor_mat=m_floor, wall_mat=m_wall, '
@@ -630,10 +697,14 @@ Available Atomic Tools:
      * `"polyhaven"` (`source` in `"WoodenTable_01"`, `"round_wooden_table_01"`, `"CoffeeTable_01"`, `"industrial_coffee_table"`, `"metal_office_desk"`, `"ClassicNightstand_01"`, `"GreenChair_01"`, `"dining_chair_02"`, `"ArmChair_01"`, `"bar_chair_round_01"`, `"painted_wooden_bench"`, `"sofa_02"`, `"Shelf_01"`, `"modern_wooden_cabinet"`, `"desk_lamp_arm_01"`, `"brass_vase_03"`, `"ceramic_vase_01"`, `"potted_plant_01"`, `"calathea_orbifolia_01"`, `"fern_02"`, `"Lantern_01"`)
      * Architectural/primitives: `"arch"`, `"pedestal"`, `"sphere"`, `"box"`, `"bed"`, `"kitchen_island"`, `"floor_lamp"`, `"pendant_lamp"`, `"rug"`, `"wall_art"`.
    - For tabletop/pedestal props, set `on_top_of="TableName"` so `z_base` snaps flush to the top surface with zero floating!
-4. `remove_object(name)`
-5. `render_and_critique()`
+4. `place_array(name, kind, source, start_xy, end_xy, count, target_height_m, rot_z_deg, color_rgb)`
+   - Places `count` (`2..8`) evenly spaced instances along a line (ideal for rows of bar stools, dining chairs, ceiling pendant lamps, or courtyard planters).
+5. `scatter_foliage(name, zone, count, target_height_m)`
+   - Populates `count` (`4..12`) lush potted plants/shrubs along `"aisle_borders"` or `"backdrop_trees"` for dense conservatories and outdoor gardens.
+6. `remove_object(name)`
+7. `render_and_critique()`
    - Compiles the scene graph, renders `[1. TARGET PHOTO | 2. YOUR CAMERA RENDER | 3. TOP-DOWN BLUEPRINT]`, and reports exact colliding object pairs + visual diagnostics. Always call at the end of Turn 1 and after any layout edits!
-6. `finish_scene(summary)`
+8. `finish_scene(summary)`
    - Call once collisions are 0 and camera framing, lighting, and furniture match the target photo.
 """
 
@@ -712,6 +783,7 @@ class AtomicSceneSession:
         self.graph = DeclarativeSceneGraph()
         self.render_count = 0
         self.current_turn = 1
+        self.seen_names_in_turn: set[str] = set()
         self.episode = AtomicEpisodeResult(scene_id=scene_id)
 
         self.target_detections: list[dict[str, Any]] = list(preloaded_glbs or [])
@@ -756,7 +828,23 @@ class AtomicSceneSession:
                 res = {"ok": False, "error": "Hunyuan3D backend disabled; use kind='polyhaven' in upsert_object."}
 
         elif name == "upsert_object":
+            # Prevent same-turn duplicate object names (e.g. two `pendant_lamps` calls on Turn 1) from overwriting each other!
+            raw_nm = _safe_ident(str(args.get("name", f"Obj_{len(self.graph.objects) + 1}")))
+            if raw_nm in self.seen_names_in_turn:
+                k_idx = 2
+                while f"{raw_nm}_{k_idx}" in self.seen_names_in_turn or f"{raw_nm}_{k_idx}" in self.graph.objects:
+                    k_idx += 1
+                args = dict(args)
+                args["name"] = f"{raw_nm}_{k_idx}"
+                raw_nm = args["name"]
+            self.seen_names_in_turn.add(raw_nm)
             res = self.graph.apply_upsert_object(args)
+
+        elif name == "place_array":
+            res = self.graph.apply_place_array(args)
+
+        elif name == "scatter_foliage":
+            res = self.graph.apply_scatter_foliage(args)
 
         elif name == "remove_object":
             res = self.graph.apply_remove_object(str(args.get("name", "")))
@@ -870,6 +958,7 @@ def run_atomic_agent_episode(
 
     for turn in range(1, max_turns + 1):
         session.current_turn = turn
+        session.seen_names_in_turn.clear()
         session.episode.num_turns = turn
         assistant_text = generate_fn(messages, images, turn)
         messages.append({"role": "assistant", "content": [{"type": "text", "text": assistant_text}]})
@@ -890,14 +979,17 @@ def run_atomic_agent_episode(
             continue
 
         # Auto-append `render_and_critique` if the agent modified the scene graph but forgot to render
-        mutated = any(c["name"] in ("set_environment", "upsert_object", "remove_object") for c in calls)
+        mutated = any(
+            c["name"] in ("set_environment", "upsert_object", "place_array", "scatter_foliage", "remove_object")
+            for c in calls
+        )
         has_render_or_finish = any(c["name"] in ("render_and_critique", "finish_scene") for c in calls)
         if mutated and not has_render_or_finish:
             calls.append({"name": "render_and_critique", "arguments": {}})
 
         resp_blocks: list[str] = []
         latest_panel: Optional[Image.Image] = None
-        for call in calls[:12]:
+        for call in calls[:18]:
             res, panel = session.execute_call(call)
             resp_blocks.append(f"<tool_response>\n{json.dumps({'name': call['name'], 'result': res})}\n</tool_response>")
             if panel is not None:
