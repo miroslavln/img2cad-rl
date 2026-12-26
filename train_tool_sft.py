@@ -318,8 +318,8 @@ def main() -> None:
     parser.add_argument("--model", default="unsloth/Qwen2.5-VL-7B-Instruct-bnb-4bit")
     parser.add_argument("--init-lora", default=None, help="Optional Phase 8 LoRA adapter to warm-start from")
     parser.add_argument("--out-dir", default="outputs/phase9_tool_sft")
-    parser.add_argument("--steps", type=int, default=120)
-    parser.add_argument("--lr", type=float, default=1e-4)
+    parser.add_argument("--steps", type=int, default=36)
+    parser.add_argument("--lr", type=float, default=5e-5)
     args = parser.parse_args()
 
     train_tool_sft(

@@ -195,6 +195,22 @@ def resolve_polyhaven_texture(material_prompt: str) -> str:
     return "plastered_wall"
 
 
+def _clean_extracted_code(code: str) -> str:
+    """Unescape JSON-encoded Python code and strip wrapper tags like `<code>` or markdown fences."""
+    s = code.strip()
+    if "\\n" in s and "\n" not in s:
+        s = s.replace("\\n", "\n").replace('\\"', '"').replace("\\'", "'").replace("\\\\", "\\")
+    else:
+        s = s.replace("\\n", "\n").replace('\\"', '"')
+    s = re.sub(r"^<code>\s*", "", s)
+    s = re.sub(r"\s*</code>$", "", s)
+    if "```" in s:
+        s = _extract_python_code(s)
+    # Trim any trailing JSON closing tokens if truncated
+    s = re.sub(r'"\s*\}\s*\}\s*(?:</tool_call>)?\s*$', "", s).strip()
+    return s
+
+
 def parse_tool_calls(text: str) -> list[dict[str, Any]]:
     """Extract structured `<tool_call>{...}</tool_call>` calls from VLM output (with tolerant JSON fallback)."""
     calls: list[dict[str, Any]] = []
@@ -209,18 +225,30 @@ def parse_tool_calls(text: str) -> list[dict[str, Any]]:
                         args = json.loads(args)
                     except Exception:
                         args = {}
+                if obj["name"] == "render_blender_scene" and isinstance(args, dict) and "python_code" in args:
+                    args["python_code"] = _clean_extracted_code(str(args["python_code"]))
                 calls.append({"name": str(obj["name"]), "arguments": args if isinstance(args, dict) else {}})
                 continue
         except Exception:
             pass
-        # Tolerant recovery for unescaped newlines inside `python_code` in `render_blender_scene`
+        # Tolerant recovery for unescaped newlines / quotes inside `python_code` in `render_blender_scene`
         if '"render_blender_scene"' in raw_json:
-            code_m = re.search(r'"python_code"\s*:\s*"(.*)"\s*\}?\s*$', raw_json, re.DOTALL)
+            code_m = re.search(r'"python_code"\s*:\s*"(.*)', raw_json, re.DOTALL)
             if code_m:
-                code_str = code_m.group(1).replace("\\n", "\n").replace('\\"', '"')
-                calls.append({"name": "render_blender_scene", "arguments": {"python_code": code_str}})
-    # Fallback: if model output a ```python ... ``` block directly without `<tool_call>`, wrap it as `render_blender_scene`
-    if not calls and "import scene_lib" in text:
+                calls.append(
+                    {"name": "render_blender_scene", "arguments": {"python_code": _clean_extracted_code(code_m.group(1))}}
+                )
+
+    # Fallback 1: unclosed `<tool_call>` containing `render_blender_scene` + `"python_code"`
+    if not calls and '"render_blender_scene"' in text:
+        code_m = re.search(r'"python_code"\s*:\s*"(.*)', text, re.DOTALL)
+        if code_m:
+            calls.append(
+                {"name": "render_blender_scene", "arguments": {"python_code": _clean_extracted_code(code_m.group(1))}}
+            )
+
+    # Fallback 2: fenced ```python ... ``` block (never pass raw `<tool_call>` XML into Blender!)
+    if not calls and "import scene_lib" in text and "<tool_call>" not in text:
         code = _extract_python_code(text)
         if code.strip():
             calls.append({"name": "render_blender_scene", "arguments": {"python_code": code}})
