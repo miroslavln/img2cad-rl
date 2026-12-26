@@ -1,20 +1,19 @@
 """Sharded Offline Dataset Pre-Cacher -> AWS S3 (`s3://img2cad-hy3d-cache-211125529762/img2cad-hy3d-1500/`).
 
-Prepares the ~1,500-photo real indoor + outdoor dataset for the Clean-Slate `Qwen2.5-VL-32B` pipeline across
-`N` parallel GPUs (e.g. `4x (4-GPU RTX 4090)` = `16` shards via `--shard-id 0..15 --num-shards 16`):
-  1. Streams & filters real photos across 3 verified HuggingFace Parquet datasets (keeping only `idx % num_shards == shard_id`
-     in RAM so 4 workers on one host use <1 GB RAM):
-       - `omrastogi/Hypersim-Processed` (~525 indoor 3D-grounded Apple Hypersim scenes, `1024x768`)
-       - `ellljoy/interior-design` (~525 high-res residential interior photos + captions)
-       - `1aurent/ADE20K` (with `limingcv/Captioned_ADE20K` fallback, ~450 outdoor/architectural courtyards, patios,
-         colonnades, greenhouses, galleries, cafes, kitchens, offices — directly extracting human GT `instances`
-         pixel masks into clean RGBA cutouts & `masks/*.png` for 2D Mask Reprojection IoU!)
-       - Or `--nano-banana-only` to cache our 12 `Nano Banana v2` benchmark photos to S3.
-  2. Crash-safe S3 resume: checks `s3_cache.has_photo_item(photo_id)` before doing GPU work on each photo.
-  3. Computes Metric Depth (`Depth-Anything-V2-Metric-{Indoor,Outdoor}`), RGBA cutouts (ADE20K GT masks or VLM+`rembg`),
-     hollow-portal exclusion, PBR-painted `20k`-face `Hunyuan3D-2` `.glb`s (with dielectric `metallicFactor=0.04` fix),
-     4-yaw Blender Cycles silhouette calibration, and mesh quality gating.
-  4. Atomically uploads each completed photo to `items/<photo_id>/` and packs `packed/shard_XX.tar.gz` at shard end.
+Prepares a high-diversity real indoor + outdoor 3D asset cache for the Clean-Slate `Qwen2.5-VL-32B` pipeline across
+`N` parallel GPUs (e.g. `3x (4-GPU RTX 4090)` = `12` shards via `--shard-id 0..11 --num-shards 12`):
+  1. Streams 100% Parquet-backed datasets (zero HuggingFace `/tree` HTTP 429 rate-limits, zero duplicate video frames):
+       - `ellljoy/interior-design` (`30` ultra-clean high-res residential rooms)
+       - `1aurent/ADE20K` Indoor Slice (`~320` diverse living rooms, bedrooms, dining rooms, kitchens, offices, lofts
+         with human-annotated pixel-exact unoccluded `instances` masks!)
+       - `1aurent/ADE20K` Outdoor & Public Architectural Slice (`~250` courtyards, patios, gardens, greenhouses,
+         colonnades, arcades, cloisters, pavilions, galleries, cafes, verandas, plazas with human GT `instances` masks!)
+       - Optional `--nano-banana-only` mode for the 12 `Nano Banana v2` benchmark scenes.
+  2. Filters out `ADE20K` sub-parts (`headboard`, `footboard`, `leg`, `highlight`, `pillow`, `drawer`, etc.) and selects
+     up to `--max-objs-per-photo` (default `3`) largest whole freestanding furniture/prop objects per scene.
+  3. Decimates meshes to `10k` faces before `xatlas` UV unwrap + `Hunyuan3DPaintPipeline` so 4 GPUs sharing one host CPU
+     paint PBR textures ~2.3x faster without CPU contention, applies the Phase 12 dielectric `metallicFactor=0.04` fix,
+     runs 4-yaw Cycles silhouette calibration, and commits atomic checkpoints to S3 every `--commit-every` (default `8`) photos.
 """
 
 from __future__ import annotations
@@ -39,13 +38,32 @@ if str(REPO_ROOT) not in sys.path:
 from blender_env.s3_cache import DEFAULT_S3_BUCKET, DEFAULT_S3_PREFIX, S3AssetCache
 from blender_env.vision_priors import MetricDepthPriorExtractor
 
-# ADE20K architectural & outdoor scene category substrings
-_ADE20K_SCENE_ALLOW = (
+_ADE20K_INDOOR_ALLOW = (
+    "living_room",
+    "dining_room",
+    "bedroom",
+    "kitchen",
+    "home_office",
+    "office",
+    "loft",
+    "study",
+    "parlor",
+    "lounge",
+    "waiting_room",
+    "hotel_room",
+    "reception",
+    "showroom",
+    "playroom",
+    "dorm_room",
+)
+
+_ADE20K_OUTDOOR_ARCH_ALLOW = (
     "courtyard",
     "patio",
     "garden",
     "greenhouse",
     "conservatory",
+    "botanical",
     "arcade",
     "colonnade",
     "arch",
@@ -57,22 +75,18 @@ _ADE20K_SCENE_ALLOW = (
     "coffee_shop",
     "cafe",
     "bistro",
-    "restaurant_patio",
-    "kitchen",
-    "dining_room",
-    "living_room",
-    "bedroom",
-    "home_office",
-    "office",
-    "loft",
     "veranda",
     "porch",
     "plaza",
     "terrace",
+    "pergola",
+    "gazebo",
+    "deck",
 )
 
-# Architectural / stuff / clutter labels that must NOT be turned into freestanding Hunyuan3D-2 `.glb` props
+# Architectural / stuff / clutter / tiny sub-part labels excluded from freestanding Hunyuan3D-2 `.glb` generation
 _NON_PROP_TOKENS = (
+    # Architectural portals & structural surfaces
     "arch",
     "lintel",
     "colonnade",
@@ -85,6 +99,9 @@ _NON_PROP_TOKENS = (
     "shoji",
     "door",
     "pendant",
+    "chandelier",
+    "sconce",
+    "spotlight",
     "sky",
     "road",
     "sidewalk",
@@ -117,6 +134,14 @@ _NON_PROP_TOKENS = (
     "picture",
     "poster",
     "sign",
+    "streetlight",
+    "awning",
+    "canopy",
+    "radiator",
+    "air_conditioner",
+    "switch",
+    "outlet",
+    # Clutter / people / vehicles
     "person",
     "people",
     "pedestrian",
@@ -124,9 +149,55 @@ _NON_PROP_TOKENS = (
     "bus",
     "truck",
     "bicycle",
-    "streetlight",
-    "awning",
-    "canopy",
+    # ADE20K furniture sub-parts & tiny tabletop clutter (we only want WHOLE freestanding furniture/props!)
+    "headboard",
+    "footboard",
+    "highlight",
+    "leg",
+    "back",
+    "arm",
+    "seat",
+    "top",
+    "apron",
+    "frame",
+    "drawer",
+    "knob",
+    "handle",
+    "hinge",
+    "base",
+    "shaft",
+    "shade",
+    "bulb",
+    "cord",
+    "pane",
+    "sash",
+    "sill",
+    "casing",
+    "molding",
+    "pillow",
+    "cushion",
+    "sheet",
+    "blanket",
+    "comforter",
+    "mattress",
+    "bedspread",
+    "towel",
+    "cloth",
+    "napkin",
+    "book",
+    "paper",
+    "magazine",
+    "file",
+    "folder",
+    "pen",
+    "plate",
+    "dish",
+    "cup",
+    "mug",
+    "glass",
+    "bottle",
+    "utensil",
+    "food",
 )
 
 _CLUTTER_TOKENS = ("person", "people", "pedestrian", "car", "truck", "bus", "motorcycle")
@@ -150,8 +221,9 @@ def _extract_ade20k_gt_objects(
     crops_dir: Path,
     masks_dir: Path,
     photo_id: str,
+    max_objs: int = 3,
 ) -> Optional[list[dict[str, Any]]]:
-    """Filter an ADE20K image using human GT masks; returns None if too cluttered (<2 props or >2.5% person/car)."""
+    """Extract top `max_objs` whole freestanding objects using human GT masks (255 = unoccluded visible pixels)."""
     if not objects_meta or not instance_masks or len(objects_meta) != len(instance_masks):
         return None
 
@@ -172,7 +244,6 @@ def _extract_ade20k_gt_objects(
         if m_gray.size != (w, h):
             m_gray = m_gray.resize((w, h), Image.Resampling.NEAREST)
         m_arr = np.asarray(m_gray, dtype=np.uint8)
-        # In 1aurent/ADE20K instance masks, 255 = visible instance pixels, 128 = occluded region, 0 = background
         fg = (m_arr > 200) if m_arr.max() > 1 else (m_arr > 0)
         area_frac = float(np.count_nonzero(fg)) / total_px
 
@@ -182,31 +253,31 @@ def _extract_ade20k_gt_objects(
                 return None
             continue
 
-        if any(nt in raw_name for nt in _NON_PROP_TOKENS):
+        primary_tok = raw_name.split(",")[0].strip().replace(" ", "_")
+        if any(nt == primary_tok or nt in primary_tok for nt in _NON_PROP_TOKENS):
             continue
-        if area_frac < 0.012 or area_frac > 0.65:
+        if area_frac < 0.018 or area_frac > 0.62:
             continue
 
         ys, xs = np.where(fg)
-        if len(xs) < 32 or len(ys) < 32:
+        if len(xs) < 40 or len(ys) < 40:
             continue
         px1, py1, px2, py2 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
-        if (px2 - px1) < 36 or (py2 - py1) < 36:
+        if (px2 - px1) < 44 or (py2 - py1) < 44:
             continue
 
-        clean_lbl = re.sub(r"[^a-zA-Z0-9_]+", "_", raw_name.split(",")[0]).strip("_") or "prop"
+        clean_lbl = re.sub(r"[^a-zA-Z0-9_]+", "_", primary_tok).strip("_") or "prop"
         candidates.append((area_frac, clean_lbl, fg, (px1, py1, px2, py2)))
 
     if len(candidates) < 2:
         return None
 
-    # Sort largest hero freestanding objects first, cap at 8 per scene
     candidates.sort(key=lambda x: x[0], reverse=True)
     crops_dir.mkdir(parents=True, exist_ok=True)
     masks_dir.mkdir(parents=True, exist_ok=True)
 
     extracted: list[dict[str, Any]] = []
-    for idx, (_, lbl, fg, (px1, py1, px2, py2)) in enumerate(candidates[:8]):
+    for idx, (_, lbl, fg, (px1, py1, px2, py2)) in enumerate(candidates[:max_objs]):
         pad_x = max(4, int(0.03 * (px2 - px1)))
         pad_y = max(4, int(0.03 * (py2 - py1)))
         cx1, cy1 = max(0, px1 - pad_x), max(0, py1 - pad_y)
@@ -222,14 +293,15 @@ def _extract_ade20k_gt_objects(
         mask_p = masks_dir / f"{photo_id}_{idx}_{lbl}_mask.png"
         Image.fromarray((fg.astype(np.uint8)) * 255, mode="L").save(mask_p)
 
-        bx1 = int(round(px1 / w * 1000.0))
-        by1 = int(round(py1 / h * 1000.0))
-        bx2 = int(round(px2 / w * 1000.0))
-        by2 = int(round(py2 / h * 1000.0))
         extracted.append(
             {
                 "label": lbl,
-                "bbox_2d": [bx1, by1, bx2, by2],
+                "bbox_2d": [
+                    int(round(px1 / w * 1000.0)),
+                    int(round(py1 / h * 1000.0)),
+                    int(round(px2 / w * 1000.0)),
+                    int(round(py2 / h * 1000.0)),
+                ],
                 "est_height_m": 0.85,
                 "crop_path": str(crop_p),
                 "mask_path": str(mask_p),
@@ -239,82 +311,131 @@ def _extract_ade20k_gt_objects(
     return extracted
 
 
-def _collect_shard_items(args: argparse.Namespace, staging_crops: Path, staging_masks: Path) -> tuple[list[dict[str, Any]], int]:
-    """Stream all 3 dataset slices deterministically, keeping ONLY `global_idx % num_shards == shard_id` in RAM."""
+def _generate_fast_painted_glbs(
+    all_dets: dict[str, list[dict[str, Any]]],
+    glbs_dir: Path,
+    max_faces: int = 10000,
+    shape_steps: int = 16,
+    paint_textures: bool = True,
+) -> tuple[Any, Any]:
+    """Load Hunyuan3D-2 once and return reusable `(shape_pipe, paint_pipe)` handles."""
+    from hy3dgen.shapegen import Hunyuan3DDiTFlowMatchingPipeline
+
+    glbs_dir.mkdir(parents=True, exist_ok=True)
+    shape_pipe = Hunyuan3DDiTFlowMatchingPipeline.from_pretrained(
+        "tencent/Hunyuan3D-2", subfolder="hunyuan3d-dit-v2-0"
+    )
+    paint_pipe = None
+    if paint_textures:
+        from hy3dgen.texgen import Hunyuan3DPaintPipeline
+
+        paint_pipe = Hunyuan3DPaintPipeline.from_pretrained("tencent/Hunyuan3D-2")
+    return shape_pipe, paint_pipe
+
+
+def _run_hy3d_on_chunk(
+    chunk_dets: dict[str, list[dict[str, Any]]],
+    glbs_dir: Path,
+    shape_pipe: Any,
+    paint_pipe: Any,
+    max_faces: int = 10000,
+    shape_steps: int = 16,
+) -> dict[str, list[dict[str, Any]]]:
+    """Generate decimated PBR-painted `.glb`s for one chunk using already-loaded pipelines (zero reload overhead)."""
+    from hy3dgen.shapegen import DegenerateFaceRemover, FaceReducer, FloaterRemover
+
+    floater_rm = FloaterRemover()
+    degen_rm = DegenerateFaceRemover()
+    reducer = FaceReducer()
+
+    for sid, objs in chunk_dets.items():
+        for idx, obj in enumerate(objs):
+            glb_path = glbs_dir / f"{sid}_{idx}_{obj['label']}.glb"
+            if glb_path.exists() and glb_path.stat().st_size > 2048:
+                obj["glb_path"] = str(glb_path)
+                continue
+            crop_p = Path(obj["crop_path"])
+            if not crop_p.exists():
+                continue
+            t0 = time.perf_counter()
+            try:
+                cond_im = Image.open(crop_p).convert("RGBA")
+                mesh = shape_pipe(image=cond_im, num_inference_steps=shape_steps)[0]
+                try:
+                    mesh = floater_rm(mesh)
+                    mesh = degen_rm(mesh)
+                    mesh = reducer(mesh, max_facenum=max_faces)
+                except Exception:
+                    pass
+                painted_tag = "SHAPE_ONLY"
+                if paint_pipe is not None:
+                    try:
+                        mesh = paint_pipe(mesh, image=cond_im.convert("RGB"))
+                        painted_tag = "PAINTED"
+                    except Exception as pexc:
+                        painted_tag = f"UNPAINTED({str(pexc)[:32]})"
+
+                # Bake Phase 12 dielectric glTF PBR fix directly into exported `.glb`
+                try:
+                    if hasattr(mesh, "visual") and hasattr(mesh.visual, "material") and mesh.visual.material is not None:
+                        mat_v = mesh.visual.material
+                        if hasattr(mat_v, "to_pbr"):
+                            mat_v = mat_v.to_pbr()
+                            mesh.visual.material = mat_v
+                        is_met = any(k in obj["label"].lower() for k in ("brass", "gold", "bronze", "chrome", "silver", "steel"))
+                        if hasattr(mat_v, "metallicFactor"):
+                            mat_v.metallicFactor = 0.85 if is_met else 0.04
+                        if hasattr(mat_v, "roughnessFactor"):
+                            mat_v.roughnessFactor = 0.24 if is_met else 0.52
+                except Exception:
+                    pass
+
+                mesh.export(str(glb_path))
+                obj["glb_path"] = str(glb_path)
+                print(
+                    f"  [Hunyuan3D-2 {painted_tag}] {sid}/{obj['label']:<18} -> "
+                    f"{glb_path.name} ({glb_path.stat().st_size//1024} KB, {time.perf_counter()-t0:.1f}s)"
+                )
+            except Exception as exc:
+                print(f"  [Hunyuan3D-2 FAIL] {sid}/{obj['label']}: {exc}")
+    return chunk_dets
+
+
+def _collect_shard_items(
+    args: argparse.Namespace,
+    staging_crops: Path,
+    staging_masks: Path,
+) -> tuple[list[dict[str, Any]], int]:
+    """Stream Parquet datasets deterministically, keeping ONLY `global_idx % num_shards == shard_id` in RAM."""
     my_items: list[dict[str, Any]] = []
     global_idx = 0
-
-    def _accept(record_builder) -> None:
-        nonlocal global_idx
-        if (global_idx % args.num_shards) == args.shard_id:
-            my_items.append(record_builder())
-        global_idx += 1
 
     if args.nano_banana_only:
         from run_nano_banana_eval import EVAL_DIR, NANO_BANANA_TASKS
 
         for t in NANO_BANANA_TASKS:
             sid = t["scene_id"]
-            _accept(
-                lambda t=t, sid=sid: {
-                    "photo_id": f"nb2_{sid}",
-                    "source": "nano_banana_v2",
-                    "prompt_hint": t["prompt"],
-                    "local_image_path": str(EVAL_DIR / t["image"]),
-                }
-            )
+            if (global_idx % args.num_shards) == args.shard_id:
+                my_items.append(
+                    {
+                        "photo_id": f"nb2_{sid}",
+                        "source": "nano_banana_v2",
+                        "prompt_hint": t["prompt"],
+                        "local_image_path": str(EVAL_DIR / t["image"]),
+                    }
+                )
+            global_idx += 1
         return my_items, global_idx
 
     from datasets import load_dataset
 
-    # Slice 1: 3D-Grounded Indoor (`omrastogi/Hypersim-Processed` or `--local-images-dir`, default 525)
-    if args.local_images_dir:
-        ldir = Path(args.local_images_dir)
-        for idx, p in enumerate(sorted(ldir.glob("*.*"))):
-            if p.suffix.lower() not in (".jpg", ".jpeg", ".png", ".webp"):
-                continue
-            if idx >= args.hypersim_count:
-                break
-            _accept(
-                lambda p=p: {
-                    "photo_id": f"hyp_{p.stem}",
-                    "source": "local_hypersim",
-                    "prompt_hint": p.stem.replace("_", " "),
-                    "local_image_path": str(p),
-                }
-            )
-    elif args.hypersim_count > 0:
-        print(f"[Dataset 1/3] Streaming {args.hypersim_count} photos from omrastogi/Hypersim-Processed ...")
-        try:
-            ds_hyp = load_dataset("omrastogi/Hypersim-Processed", split="train", streaming=True)
-            got = 0
-            for row_idx, row in enumerate(ds_hyp):
-                if got >= args.hypersim_count:
-                    break
-                im = row.get("image")
-                if not isinstance(im, Image.Image) or min(im.size) < 512:
-                    continue
-                if (global_idx % args.num_shards) == args.shard_id:
-                    my_items.append(
-                        {
-                            "photo_id": f"hyp_{row_idx:05d}",
-                            "source": "hypersim_processed",
-                            "prompt_hint": "realistic indoor architectural room scene",
-                            "pil_image": im.convert("RGB"),
-                        }
-                    )
-                global_idx += 1
-                got += 1
-        except Exception as exc:
-            print(f"[Dataset 1/3] Warn: omrastogi/Hypersim-Processed unavailable ({exc})")
-
-    # Slice 2: High-Res Clean Interiors (`ellljoy/interior-design`, default 525)
+    # 1. Clean High-Res Interiors (`ellljoy/interior-design`, all 30 Parquet rows)
     if args.interior_count > 0:
-        print(f"[Dataset 2/3] Streaming {args.interior_count} photos from ellljoy/interior-design ...")
+        print(f"[Dataset 1/2] Streaming ellljoy/interior-design (up to {args.interior_count}) ...")
         ds_int = load_dataset("ellljoy/interior-design", split="train", streaming=True)
-        got = 0
+        got_int = 0
         for row_idx, row in enumerate(ds_int):
-            if got >= args.interior_count:
+            if got_int >= args.interior_count:
                 break
             im = row.get("images") or row.get("image")
             if isinstance(im, list):
@@ -325,104 +446,103 @@ def _collect_shard_items(args: argparse.Namespace, staging_crops: Path, staging_
                 desc = str(row.get("prompt") or row.get("text") or "interior design photograph")
                 my_items.append(
                     {
-                        "photo_id": f"int_{row_idx:05d}",
+                        "photo_id": f"int_{row_idx:04d}",
                         "source": "ellljoy_interior_design",
                         "prompt_hint": desc[:240],
                         "pil_image": im.convert("RGB"),
                     }
                 )
             global_idx += 1
-            got += 1
+            got_int += 1
 
-    # Slice 3: Outdoor & Architectural Scenes with GT Masks (`1aurent/ADE20K`, fallback `limingcv/Captioned_ADE20K`, default 450)
-    if args.ade20k_count > 0:
-        print(f"[Dataset 3/3] Filtering {args.ade20k_count} outdoor/architectural photos from 1aurent/ADE20K ...")
-        got = 0
-        try:
-            ds_ade = load_dataset("1aurent/ADE20K", split="train", streaming=True)
-            for row_idx, row in enumerate(ds_ade):
-                if got >= args.ade20k_count:
+    # 2. Single-Pass Parquet Stream of `1aurent/ADE20K` filling BOTH:
+    #      - `ade20k_indoor_count` diverse indoor rooms (default 330)
+    #      - `ade20k_outdoor_count` diverse outdoor/architectural spaces (default 240)
+    #    Total default = 30 + 330 + 240 = 600 unique indoor+outdoor scenes with human GT pixel masks!
+    want_in = int(args.ade20k_indoor_count)
+    want_out = int(args.ade20k_outdoor_count)
+    got_in = 0
+    got_out = 0
+    if (want_in + want_out) > 0:
+        print(
+            f"[Dataset 2/2] Streaming 1aurent/ADE20K Parquet for {want_in} indoor + {want_out} outdoor/arch scenes ..."
+        )
+        ds_ade = load_dataset("1aurent/ADE20K", split="train", streaming=True)
+        for row_idx, row in enumerate(ds_ade):
+            if got_in >= want_in and got_out >= want_out:
+                break
+            im = row.get("image")
+            if not isinstance(im, Image.Image) or min(im.size) < 440:
+                continue
+
+            scene_tokens = " ".join(str(x) for x in (row.get("scene") or [])) + " " + str(row.get("folder") or "")
+            scene_low = scene_tokens.lower()
+            is_out_arch = any(tok in scene_low for tok in _ADE20K_OUTDOOR_ARCH_ALLOW)
+            is_in_room = (not is_out_arch) and any(tok in scene_low for tok in _ADE20K_INDOOR_ALLOW)
+
+            if is_out_arch and got_out >= want_out:
+                continue
+            if is_in_room and got_in >= want_in:
+                continue
+            if not is_out_arch and not is_in_room:
+                continue
+
+            objs_meta = row.get("objects") or []
+            whole_props: list[str] = []
+            has_heavy_clutter = False
+            for o in objs_meta:
+                if not isinstance(o, dict):
+                    continue
+                nm = str(o.get("name") or "").lower().split(",")[0].strip().replace(" ", "_")
+                if not nm:
+                    continue
+                if any(ct in nm for ct in _CLUTTER_TOKENS):
+                    has_heavy_clutter = True
                     break
-                im = row.get("image")
-                if not isinstance(im, Image.Image) or min(im.size) < 440:
-                    continue
-                scene_tokens = " ".join(str(x) for x in (row.get("scene") or [])) + " " + str(row.get("folder") or "")
-                scene_low = scene_tokens.lower()
-                if not any(tok in scene_low for tok in _ADE20K_SCENE_ALLOW):
-                    continue
-                objs_meta = row.get("objects") or []
-                # Lightweight pre-filter before expensive pixel mask decode so all 16 shards agree deterministically!
-                prop_names = [
-                    str(o.get("name") or "").lower()
-                    for o in objs_meta
-                    if isinstance(o, dict)
-                    and str(o.get("name") or "").strip()
-                    and not any(nt in str(o.get("name") or "").lower() for nt in _NON_PROP_TOKENS)
-                ]
-                if len(prop_names) < 2:
-                    continue
+                if not any(nt == nm or nt in nm for nt in _NON_PROP_TOKENS):
+                    whole_props.append(nm)
+            if has_heavy_clutter or len(whole_props) < 2:
+                continue
 
-                pid = f"ade20k_{row_idx:06d}"
-                if (global_idx % args.num_shards) == args.shard_id:
-                    rgb_im = im.convert("RGB")
-                    gt_dets = _extract_ade20k_gt_objects(
-                        rgb_im,
-                        objs_meta,
-                        row.get("instances") or [],
-                        crops_dir=staging_crops,
-                        masks_dir=staging_masks,
-                        photo_id=pid,
-                    )
-                    hint_clean = " ".join(str(x) for x in (row.get("scene") or [])).replace("_", " ").strip() or "architectural scene"
-                    my_items.append(
-                        {
-                            "photo_id": pid,
-                            "source": "1aurent_ade20k",
-                            "prompt_hint": hint_clean[:240],
-                            "pil_image": rgb_im,
-                            "precomputed_dets": gt_dets,  # Uses VLM fallback if None
-                        }
-                    )
-                global_idx += 1
-                got += 1
-        except Exception as exc:
-            print(f"[Dataset 3/3] 1aurent/ADE20K stream stopped at {got} ({exc}); topping up from limingcv/Captioned_ADE20K ...")
-
-        if got < args.ade20k_count:
-            rem = args.ade20k_count - got
-            ds_cap = load_dataset("limingcv/Captioned_ADE20K", split="train", streaming=True)
-            for row_idx, row in enumerate(ds_cap):
-                if rem <= 0:
-                    break
-                im = row.get("image")
-                if not isinstance(im, Image.Image) or min(im.size) < 480:
-                    continue
-                prompt = str(row.get("detailed_prompt") or row.get("prompt") or "")
-                if not any(tok.replace("_", " ") in prompt.lower() for tok in _ADE20K_SCENE_ALLOW):
-                    continue
-                if (global_idx % args.num_shards) == args.shard_id:
-                    my_items.append(
-                        {
-                            "photo_id": f"adecap_{row_idx:06d}",
-                            "source": "captioned_ade20k",
-                            "prompt_hint": prompt[:240],
-                            "pil_image": im.convert("RGB"),
-                        }
-                    )
-                global_idx += 1
-                rem -= 1
+            pid = f"ade_{'out' if is_out_arch else 'in'}_{row_idx:06d}"
+            if (global_idx % args.num_shards) == args.shard_id:
+                rgb_im = im.convert("RGB")
+                gt_dets = _extract_ade20k_gt_objects(
+                    rgb_im,
+                    objs_meta,
+                    row.get("instances") or [],
+                    crops_dir=staging_crops,
+                    masks_dir=staging_masks,
+                    photo_id=pid,
+                    max_objs=args.max_objs_per_photo,
+                )
+                hint_clean = " ".join(str(x) for x in (row.get("scene") or [])).replace("_", " ").strip()
+                if is_out_arch and "outdoor" not in hint_clean.lower():
+                    hint_clean = f"outdoor courtyard architectural {hint_clean}"
+                my_items.append(
+                    {
+                        "photo_id": pid,
+                        "source": "ade20k_outdoor_arch" if is_out_arch else "ade20k_indoor",
+                        "prompt_hint": (hint_clean or "architectural scene")[:240],
+                        "pil_image": rgb_im,
+                        "precomputed_dets": gt_dets,
+                    }
+                )
+            global_idx += 1
+            if is_out_arch:
+                got_out += 1
+            else:
+                got_in += 1
 
     return my_items, global_idx
 
 
 def _save_depth_mm_png(depth_m: np.ndarray, out_path: Path) -> None:
-    """Save metric depth (meters) as 16-bit integer millimeters PNG (~150 KB lossless)."""
     mm = np.clip(depth_m * 1000.0, 0.0, 65535.0).astype(np.uint16)
     Image.fromarray(mm, mode="I;16").save(out_path)
 
 
 def _validate_glb_quality(glb_path: Path) -> Optional[list[float]]:
-    """Return metric bounding box `[dx, dy, dz]` if `.glb` is valid & non-degenerate, else None."""
     if not glb_path.exists() or glb_path.stat().st_size < 2048:
         return None
     try:
@@ -459,12 +579,10 @@ def run_shard(args: argparse.Namespace) -> None:
     my_items, total_global = _collect_shard_items(args, staging_crops=staging_crops, staging_masks=staging_masks)
     print(
         f"[S3 Precache] Shard {args.shard_id}/{args.num_shards}: {len(my_items)} assigned photos "
-        f"(out of {total_global} global dataset items) -> s3://{cache.bucket}/{cache.prefix}/"
+        f"(out of {total_global} global unique scenes) -> s3://{cache.bucket}/{cache.prefix}/"
     )
 
-    # Single bulk S3 listing check (~0.2s) instead of N sequential HEAD calls
     already_in_s3 = set() if args.force else cache.list_completed_photo_ids()
-
     pending_items: list[dict[str, Any]] = []
     shard_manifest: list[dict[str, Any]] = []
     for it in my_items:
@@ -484,12 +602,7 @@ def run_shard(args: argparse.Namespace) -> None:
             print(f"[S3 Precache] Packed shard uploaded: {res}")
         return
 
-    # Stage A: Stage source images & run Qwen2.5-VL + rembg ONLY for photos without ADE20K GT masks
-    from run_hunyuan_scene_eval import (
-        _detect_hero_objects_vlm,
-        _generate_hunyuan3d_glbs,
-        calibrate_glb_yaws_with_blender,
-    )
+    from run_hunyuan_scene_eval import _detect_hero_objects_vlm, calibrate_glb_yaws_with_blender
     import run_hunyuan_scene_eval as rhe
 
     all_dets: dict[str, list[dict[str, Any]]] = {}
@@ -507,8 +620,11 @@ def run_shard(args: argparse.Namespace) -> None:
 
         gt_dets = it.get("precomputed_dets")
         if gt_dets:
-            all_dets[pid] = gt_dets
-            print(f"  [ADE20K GT Masks] {pid:<22} -> {len(gt_dets)} pixel-exact cutouts: {[o['label'] for o in gt_dets]}")
+            all_dets[pid] = gt_dets[: args.max_objs_per_photo]
+            print(
+                f"  [ADE20K GT Masks] {pid:<22} -> {len(all_dets[pid])} whole-object cutouts: "
+                f"{[o['label'] for o in all_dets[pid]]}"
+            )
         else:
             vlm_tasks.append({"scene_id": pid, "image": img_name, "prompt": it["prompt_hint"]})
 
@@ -517,30 +633,40 @@ def run_shard(args: argparse.Namespace) -> None:
         try:
             rhe.EVAL_DIR = staging_imgs
             vlm_dets = _detect_hero_objects_vlm(vlm_tasks, crops_dir=staging_crops)
-            all_dets.update(vlm_dets)
+            for k, v in vlm_dets.items():
+                all_dets[k] = v[: args.max_objs_per_photo]
         finally:
             rhe.EVAL_DIR = orig_eval_dir
 
-    # Stage B + C in Streaming Chunks of `--commit-every` photos (default 12) so S3 gets live progress & crash safety!
-    # Wait: loading Hunyuan3D-2 once and streaming photo-by-photo to S3 right after each chunk of 12 photos gives BOTH:
-    #   (1) Single model load (zero reload overhead) AND
-    #   (2) Continuous atomic S3 checkpoints every ~6-8 minutes!
-    chunk_size = max(1, int(args.commit_every))
-    print(f"[S3 Precache] Processing {len(pending_items)} photos in S3-checkpoint chunks of {chunk_size} ...")
-
+    # Load Hunyuan3D-2 ONCE per shard process (no repeated 15s reloads between chunks!)
+    print(
+        f"[S3 Precache] Loading Hunyuan3D-2 once for {len(pending_items)} photos "
+        f"(max_faces={args.max_faces}, steps={args.shape_steps}, commit_every={args.commit_every}) ..."
+    )
+    shape_pipe, paint_pipe = _generate_fast_painted_glbs(
+        all_dets,
+        glbs_dir=staging_glbs,
+        max_faces=args.max_faces,
+        shape_steps=args.shape_steps,
+        paint_textures=not args.no_paint,
+    )
     depth_extractor = MetricDepthPriorExtractor(mock_mode=False)
-    uploaded_count = 0
 
+    chunk_size = max(1, int(args.commit_every))
+    uploaded_count = 0
     for c_start in range(0, len(pending_items), chunk_size):
         chunk = pending_items[c_start : c_start + chunk_size]
         chunk_dets = {it["photo_id"]: all_dets.get(it["photo_id"], []) for it in chunk}
 
-        chunk_dets = _generate_hunyuan3d_glbs(
+        chunk_dets = _run_hy3d_on_chunk(
             chunk_dets,
             glbs_dir=staging_glbs,
-            paint_textures=not args.no_paint,
-            use_mini=args.mini,
+            shape_pipe=shape_pipe,
+            paint_pipe=paint_pipe,
+            max_faces=args.max_faces,
+            shape_steps=args.shape_steps,
         )
+        _free_gpu()
         chunk_dets = calibrate_glb_yaws_with_blender(chunk_dets, glbs_dir=staging_glbs)
 
         for it in chunk:
@@ -577,7 +703,6 @@ def run_shard(args: argparse.Namespace) -> None:
                 cp = Path(cp_str)
                 ext_m = _validate_glb_quality(gp)
                 if ext_m is None or not cp.exists():
-                    print(f"    [Quality Gate Drop] {pid}/{obj.get('label')}: degenerate or missing GLB")
                     continue
 
                 lbl = re.sub(r"[^a-zA-Z0-9_]+", "_", str(obj.get("label", f"obj_{idx}"))).strip("_") or f"obj_{idx}"
@@ -587,7 +712,6 @@ def run_shard(args: argparse.Namespace) -> None:
                 dst_crop = pdir / crop_rel
                 dst_glb.write_bytes(gp.read_bytes())
                 dst_crop.write_bytes(cp.read_bytes())
-
                 files_to_upload[glb_rel] = dst_glb
                 files_to_upload[crop_rel] = dst_crop
 
@@ -637,9 +761,11 @@ def run_shard(args: argparse.Namespace) -> None:
                 f"  [S3 Committed {uploaded_count}/{len(pending_items)}] {pid:<22} "
                 f"({len(valid_objs)} GLBs) -> {s3_uri}"
             )
-        depth_extractor.offload()
         _free_gpu()
 
+    del shape_pipe, paint_pipe
+    depth_extractor.offload()
+    _free_gpu()
     print(
         f"[S3 Precache] Shard {args.shard_id} finished {uploaded_count} new photos in "
         f"{(time.perf_counter() - t_shard0)/60.0:.1f} min!"
@@ -652,22 +778,23 @@ def run_shard(args: argparse.Namespace) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser(description="Sharded offline Hunyuan3D-2 + Metric Depth S3 dataset pre-cacher")
-    p.add_argument("--bucket", default=DEFAULT_S3_BUCKET, help="Target S3 bucket")
-    p.add_argument("--prefix", default=DEFAULT_S3_PREFIX, help="Target S3 key prefix")
-    p.add_argument("--aws-profile", default=None, help="Optional local AWS CLI profile (e.g. img2cad-vast)")
-    p.add_argument("--work-dir", default="/workspace/s3_precache_work", help="Local scratch directory")
-    p.add_argument("--shard-id", type=int, default=0, help="0-indexed worker shard ID (0..num_shards-1)")
-    p.add_argument("--num-shards", type=int, default=16, help="Total parallel GPU shards (default 16 for 4x4 GPUs)")
-    p.add_argument("--commit-every", type=int, default=15, help="Photos per Hunyuan3D-2->S3 checkpoint batch")
-    p.add_argument("--nano-banana-only", action="store_true", help="Only cache the 12 Nano Banana v2 benchmark photos")
-    p.add_argument("--local-images-dir", default=None, help="Optional local Hypersim/photo folder override")
-    p.add_argument("--hypersim-count", type=int, default=525, help="Photos from omrastogi/Hypersim-Processed")
-    p.add_argument("--interior-count", type=int, default=525, help="Photos from ellljoy/interior-design")
-    p.add_argument("--ade20k-count", type=int, default=450, help="Architectural/outdoor photos from 1aurent/ADE20K")
-    p.add_argument("--no-paint", action="store_true", help="Disable Hunyuan3D-2 PBR texture painting")
-    p.add_argument("--mini", action="store_true", help="Use Hunyuan3D-2mini-turbo")
-    p.add_argument("--pack-shard", action="store_true", help="Also pack & upload packed/shard_XX.tar.gz at end")
-    p.add_argument("--force", action="store_true", help="Re-compute even if photo_id already exists in S3")
+    p.add_argument("--bucket", default=DEFAULT_S3_BUCKET)
+    p.add_argument("--prefix", default=DEFAULT_S3_PREFIX)
+    p.add_argument("--aws-profile", default=None)
+    p.add_argument("--work-dir", default="/workspace/s3_precache_work")
+    p.add_argument("--shard-id", type=int, default=0)
+    p.add_argument("--num-shards", type=int, default=12)
+    p.add_argument("--commit-every", type=int, default=8, help="Photos per S3 checkpoint batch (~3-4 min)")
+    p.add_argument("--max-objs-per-photo", type=int, default=3, help="Max whole hero props per training photo")
+    p.add_argument("--max-faces", type=int, default=10000, help="Mesh decimation target before xatlas UV paint")
+    p.add_argument("--shape-steps", type=int, default=16, help="Hunyuan3D-2 DiT flow-matching steps")
+    p.add_argument("--nano-banana-only", action="store_true")
+    p.add_argument("--interior-count", type=int, default=30, help="Photos from ellljoy/interior-design")
+    p.add_argument("--ade20k-indoor-count", type=int, default=330, help="Indoor rooms from 1aurent/ADE20K")
+    p.add_argument("--ade20k-outdoor-count", type=int, default=240, help="Outdoor/arch spaces from 1aurent/ADE20K")
+    p.add_argument("--no-paint", action="store_true")
+    p.add_argument("--pack-shard", action="store_true")
+    p.add_argument("--force", action="store_true")
     run_shard(p.parse_args())
 
 

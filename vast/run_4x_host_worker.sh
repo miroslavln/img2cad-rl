@@ -116,14 +116,14 @@ fi
 echo "=== [Host ${HOST_IDX}] [3/4] Pre-warming shared HuggingFace & rembg model caches once ==="
 $PYBIN - << 'PYEOF'
 from huggingface_hub import snapshot_download
-for repo in [
-    "unsloth/Qwen2.5-VL-7B-Instruct-bnb-4bit",
-    "tencent/Hunyuan3D-2",
-    "depth-anything/Depth-Anything-V2-Metric-Indoor-Small-hf",
-    "depth-anything/Depth-Anything-V2-Metric-Outdoor-Small-hf",
+for repo, patterns in [
+    ("unsloth/Qwen2.5-VL-7B-Instruct-bnb-4bit", None),
+    ("tencent/Hunyuan3D-2", ["hunyuan3d-dit-v2-0/*fp16*", "hunyuan3d-dit-v2-0/*.yaml", "hunyuan3d-paint-v2-0/**", "hunyuan3d-delight-v2-0/**", "*.json"]),
+    ("depth-anything/Depth-Anything-V2-Metric-Indoor-Small-hf", None),
+    ("depth-anything/Depth-Anything-V2-Metric-Outdoor-Small-hf", None),
 ]:
     print("Pre-caching HF repo:", repo)
-    snapshot_download(repo_id=repo)
+    snapshot_download(repo_id=repo, allow_patterns=patterns)
 try:
     from rembg import new_session
     new_session("u2net")
