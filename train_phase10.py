@@ -256,7 +256,7 @@ def build_phase10_sft_examples(cache_dir: Path, repeats: int = 3) -> list[dict[s
             t1_clean_calls.append(_tc("upsert_object", o))
         t1_clean_calls.append(_tc("render_and_critique", {}))
 
-        panel_clean = make_three_panel_feedback_image(tgt_im, tgt_im, top_im)
+        panel_clean = make_three_panel_feedback_image(tgt_im, tgt_im, top_im, tile_size=192)
         clean_res = {
             "ok": True,
             "error": None,
@@ -325,7 +325,7 @@ def build_phase10_sft_examples(cache_dir: Path, repeats: int = 3) -> list[dict[s
             )
         bad_cam_im = Image.open(bad_png).convert("RGB") if bad_png.exists() else tgt_im
         bad_top_im = Image.open(bad_top).convert("RGB") if bad_top.exists() else top_im
-        panel_bad = make_three_panel_feedback_image(tgt_im, bad_cam_im, bad_top_im)
+        panel_bad = make_three_panel_feedback_image(tgt_im, bad_cam_im, bad_top_im, tile_size=192)
 
         t1_bad_calls = [_tc("set_environment", arch["env"])] + [_tc("upsert_object", bo) for bo in bad_objs] + [_tc("render_and_critique", {})]
         bad_res = {
@@ -464,7 +464,7 @@ def run_stage_a_sft(
     trainer = SFTTrainer(
         model=model,
         processing_class=tokenizer,
-        data_collator=UnslothVisionDataCollator(model, tokenizer),
+        data_collator=UnslothVisionDataCollator(model, tokenizer, max_seq_length=8192),
         train_dataset=examples,
         args=SFTConfig(
             per_device_train_batch_size=1,
@@ -484,7 +484,7 @@ def run_stage_a_sft(
             remove_unused_columns=False,
             dataset_text_field="",
             dataset_kwargs={"skip_prepare_dataset": True},
-            max_length=3584,
+            max_length=8192,
         ),
     )
     trainer.train()
