@@ -292,6 +292,7 @@ def _generate_hunyuan3d_glbs(
 def calibrate_glb_yaws_with_blender(
     all_dets: dict[str, list[dict[str, Any]]],
     glbs_dir: Path,
+    use_cpu: bool = False,
 ) -> dict[str, list[dict[str, Any]]]:
     """Render 4 cardinal yaws (0, 90, 180, 270 deg) for every generated `.glb` in one fast headless Blender batch
     and pick the world yaw matching the original RGBA photo cutout (`best_yaw_deg`).
@@ -335,31 +336,35 @@ def calibrate_glb_yaws_with_blender(
         jobs = [{"key": k, "glb_path": gp, "out_prefix": str(tdp / k)} for k, gp, _ in pending]
         manifest_p.write_text(json.dumps(jobs), encoding="utf-8")
 
+        blender_env_dir = str(Path(repo_root) / "blender_env")
         b_script = tdp / "render_yaws.py"
         b_script.write_text(
             f"""import json, math, sys
 from pathlib import Path
 import bpy
-sys.path.insert(0, {repo_root!r})
-from blender_env import scene_lib as sl
+sys.path.insert(0, {blender_env_dir!r})
+import scene_lib as sl
 
 jobs = json.loads(Path({str(manifest_p)!r}).read_text(encoding="utf-8"))
 scene = bpy.context.scene
 scene.render.engine = "CYCLES"
 scene.cycles.samples = 2
 scene.cycles.use_denoising = False
-try:
-    prefs = bpy.context.preferences.addons["cycles"].preferences
-    for btype in ("CUDA", "OPTIX"):
-        prefs.compute_device_type = btype
-        prefs.get_devices()
-        if any(d.type == btype for d in prefs.devices):
-            for d in prefs.devices:
-                d.use = (d.type == btype)
-            scene.cycles.device = "GPU"
-            break
-except Exception:
-    pass
+if {bool(use_cpu)!r}:
+    scene.cycles.device = "CPU"
+else:
+    try:
+        prefs = bpy.context.preferences.addons["cycles"].preferences
+        for btype in ("CUDA", "OPTIX"):
+            prefs.compute_device_type = btype
+            prefs.get_devices()
+            if any(d.type == btype for d in prefs.devices):
+                for d in prefs.devices:
+                    d.use = (d.type == btype)
+                scene.cycles.device = "GPU"
+                break
+    except Exception:
+        pass
 scene.render.resolution_x = 128
 scene.render.resolution_y = 128
 scene.render.film_transparent = True

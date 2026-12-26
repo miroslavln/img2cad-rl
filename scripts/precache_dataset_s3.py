@@ -585,7 +585,7 @@ def _collect_shard_items(
 
 def _save_depth_mm_png(depth_m: np.ndarray, out_path: Path) -> None:
     mm = np.clip(depth_m * 1000.0, 0.0, 65535.0).astype(np.uint16)
-    Image.fromarray(mm, mode="I;16").save(out_path)
+    Image.fromarray(mm).save(out_path)
 
 
 def _validate_glb_quality(glb_path: Path) -> Optional[list[float]]:
@@ -713,7 +713,7 @@ def run_shard(args: argparse.Namespace) -> None:
             shape_steps=args.shape_steps,
         )
         _free_gpu()
-        chunk_dets = calibrate_glb_yaws_with_blender(chunk_dets, glbs_dir=staging_glbs)
+        chunk_dets = calibrate_glb_yaws_with_blender(chunk_dets, glbs_dir=staging_glbs, use_cpu=True)
 
         for it in chunk:
             pid = it["photo_id"]
