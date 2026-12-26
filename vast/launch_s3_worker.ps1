@@ -43,7 +43,7 @@ ENVEOF
 chmod 600 /root/.img2cad_s3_env
 "@
 
-$envPayload -replace "`r", "" | ssh -i $SshKey -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -p $SshPort "root@$SshHost" "bash -s"
+$envPayload | ssh -i $SshKey -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -p $SshPort "root@$SshHost" "tr -d '\r' | bash -s"
 if ($LASTEXITCODE -ne 0) {
     throw "Failed to provision /root/.img2cad_s3_env on root@${SshHost}:${SshPort}"
 }
@@ -56,7 +56,7 @@ source /root/.img2cad_s3_env
 PYBIN=$( [ -x /venv/main/bin/python ] && echo /venv/main/bin/python || which python3 )
 $PYBIN -c "import os, boto3; s3=boto3.client('s3'); b=os.environ['IMG2CAD_S3_BUCKET']; r=s3.list_objects_v2(Bucket=b, MaxKeys=5); print('REMOTE_S3_OK:', b, 'keys=', [x['Key'] for x in r.get('Contents', [])])"
 '@
-    $verifyScript -replace "`r", "" | ssh -i $SshKey -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -p $SshPort "root@$SshHost" "bash -s"
+    $verifyScript | ssh -i $SshKey -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -p $SshPort "root@$SshHost" "tr -d '\r' | bash -s"
     exit $LASTEXITCODE
 }
 
@@ -69,4 +69,4 @@ tmux ls
 echo "LAUNCHED_TMUX:$TmuxSession"
 "@
 
-$launchScript -replace "`r", "" | ssh -i $SshKey -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -p $SshPort "root@$SshHost" "bash -s"
+$launchScript | ssh -i $SshKey -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -p $SshPort "root@$SshHost" "tr -d '\r' | bash -s"
