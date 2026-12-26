@@ -346,7 +346,8 @@ from blender_env import scene_lib as sl
 jobs = json.loads(Path({str(manifest_p)!r}).read_text(encoding="utf-8"))
 scene = bpy.context.scene
 scene.render.engine = "CYCLES"
-scene.cycles.samples = 4
+scene.cycles.samples = 2
+scene.cycles.use_denoising = False
 try:
     prefs = bpy.context.preferences.addons["cycles"].preferences
     for btype in ("CUDA", "OPTIX"):
@@ -359,8 +360,8 @@ try:
             break
 except Exception:
     pass
-scene.render.resolution_x = 160
-scene.render.resolution_y = 160
+scene.render.resolution_x = 128
+scene.render.resolution_y = 128
 scene.render.film_transparent = True
 scene.render.image_settings.file_format = "PNG"
 scene.render.image_settings.color_mode = "RGBA"
@@ -371,25 +372,35 @@ sl.set_hdri("studio_small_09", strength=1.15, sun_energy=2.5)
 sl.set_camera(location=(0.0, -2.35, 1.05), target=(0.0, 0.0, 0.48), lens=42)
 
 for idx, job in enumerate(jobs):
-    for o in list(bpy.data.objects):
-        if o.type == "MESH":
-            bpy.data.objects.remove(o, do_unlink=True)
-    obj = sl.place_glb(job["glb_path"], name=f"Calib_{{idx}}", xy=(0.0, 0.0), z_base=0.0, target_height=1.0, rot_z_deg=0.0)
-    for yaw in (0, 90, 180, 270):
-        obj.rotation_euler = (0.0, 0.0, math.radians(yaw))
-        bpy.context.view_layer.update()
-        scene.render.filepath = f"{{job['out_prefix']}}_{{yaw}}.png"
-        bpy.ops.render.render(write_still=True)
+    try:
+        for o in list(bpy.data.objects):
+            if o.type == "MESH":
+                bpy.data.objects.remove(o, do_unlink=True)
+        obj = sl.place_glb(job["glb_path"], name=f"Calib_{{idx}}", xy=(0.0, 0.0), z_base=0.0, target_height=1.0, rot_z_deg=0.0)
+        if obj is None:
+            continue
+        for yaw in (0, 90, 180, 270):
+            obj.rotation_euler = (0.0, 0.0, math.radians(yaw))
+            bpy.context.view_layer.update()
+            scene.render.filepath = f"{{job['out_prefix']}}_{{yaw}}.png"
+            bpy.ops.render.render(write_still=True)
+    except Exception as exc:
+        print(f"CALIB_ERR {{job['key']}}: {{exc}}")
 """,
             encoding="utf-8",
         )
-        subprocess.run(
-            [blender_bin, "--background", "--factory-startup", "--python", str(b_script)],
-            capture_output=True,
-            text=True,
-            timeout=180.0,
-            check=False,
-        )
+        try:
+            proc_res = subprocess.run(
+                [blender_bin, "--background", "--factory-startup", "--python", str(b_script)],
+                capture_output=True,
+                text=True,
+                timeout=600.0,
+                check=False,
+            )
+            if proc_res.returncode != 0:
+                print(f"  [Yaw Align Blender Warn] rc={proc_res.returncode}: {proc_res.stderr[-300:]}")
+        except Exception as exc:
+            print(f"  [Yaw Align Subprocess Warn] {exc}")
 
         def _norm_crop_rgba(im_rgba: Image.Image, size: int = 128) -> tuple[np.ndarray, np.ndarray]:
             arr = np.asarray(im_rgba.convert("RGBA"), dtype=np.float32) / 255.0

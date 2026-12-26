@@ -1300,10 +1300,10 @@ def add_glass_conservatory(
         # Populate lush flanking terracotta & tropical foliage aisles (named with `WindowBorderPlant` so structural tag keeps physics clean)
         plant_catalog = ("potted_plant_01", "fern_02", "calathea_orbifolia_01", "potted_plant_02")
         border_slots = [
-            (-1.95, -1.35, 1.05, 15), (-2.35, -0.55, 1.45, 70), (-1.80, 0.20, 0.92, 140),
-            (-2.25, 1.05, 1.55, 210), (-1.85, 1.85, 1.15, 295), (-2.40, 2.45, 1.65, 40),
-            (1.95, -1.35, 1.10, 45), (2.35, -0.55, 1.50, 120), (1.80, 0.20, 0.95, 200),
-            (2.25, 1.05, 1.58, 260), (1.85, 1.85, 1.12, 320), (2.40, 2.45, 1.62, 85),
+            (-2.65, -1.35, 1.05, 15), (-2.95, -0.55, 1.45, 70), (-2.55, 0.20, 0.92, 140),
+            (-2.90, 1.05, 1.55, 210), (-2.60, 1.85, 1.15, 295), (-2.95, 2.45, 1.65, 40),
+            (2.65, -1.35, 1.10, 45), (2.95, -0.55, 1.50, 120), (2.55, 0.20, 0.95, 200),
+            (2.90, 1.05, 1.58, 260), (2.60, 1.85, 1.12, 320), (2.95, 2.45, 1.62, 85),
         ]
         for idx, (px, py, ph, prot) in enumerate(border_slots):
             pid = plant_catalog[idx % len(plant_catalog)]

@@ -272,7 +272,15 @@ _BLENDER_HARNESS_TEMPLATE = textwrap.dedent(
             )
             lname = obj.name.lower()
             is_structural.append(
-                any(tag in lname for tag in ("floor", "ground", "wall", "ceiling", "room", "baseboard", "rug", "window", "art", "pendant", "chandelier", "curtain", "drape", "pane"))
+                any(
+                    tag in lname
+                    for tag in (
+                        "floor", "ground", "wall", "ceiling", "room", "baseboard", "rug",
+                        "window", "art", "pendant", "chandelier", "curtain", "drape", "pane",
+                        "colonnade", "conservatory", "shoji", "deck", "arch",
+                        "roof", "eave", "rafter", "spandrel", "entablature", "villa",
+                    )
+                )
             )
 
             bm = bmesh.new()
@@ -381,7 +389,12 @@ _BLENDER_HARNESS_TEMPLATE = textwrap.dedent(
                         hit, loc, _norm, _fidx, hit_obj, _mat = scene.ray_cast(
                             depsgraph, cam_origin, vec.normalized(), distance=dist + 0.05
                         )
-                        if (not hit) or (hit_obj == obj) or ((loc - pt).length <= 0.25 * max(x1 - x0, y1 - y0, z1 - z0, 0.2)):
+                        hit_is_glass_or_border = (
+                            hit
+                            and hit_obj is not None
+                            and any(wt in hit_obj.name.lower() for wt in ("windowpane", "windowplant", "pane"))
+                        )
+                        if (not hit) or hit_is_glass_or_border or (hit_obj == obj) or ((loc - pt).length <= 0.25 * max(x1 - x0, y1 - y0, z1 - z0, 0.2)):
                             pt_unoccluded = True
                             break
             if pt_in_view:
