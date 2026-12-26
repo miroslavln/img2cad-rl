@@ -5,3 +5,10 @@ outputs/
 *.egg-info/
 .DS_Store
 unsloth_compiled_cache/
+.env
+.env.*
+*credentials*
+*.pem
+*.key
+hy3d_cache/
+
