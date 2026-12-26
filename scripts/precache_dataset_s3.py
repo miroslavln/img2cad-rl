@@ -740,7 +740,7 @@ def run_shard(args: argparse.Namespace) -> None:
                 depth_rel: depth_local,
             }
             valid_objs: list[dict[str, Any]] = []
-            for idx, obj in enumerate(priors.get("objects", [])):
+            for idx, obj in enumerate(priors.get("objects_3d") or priors.get("objects") or []):
                 gp_str = obj.get("glb_path")
                 cp_str = obj.get("crop_path")
                 if not gp_str or not cp_str:
@@ -795,7 +795,7 @@ def run_shard(args: argparse.Namespace) -> None:
                 "height_px": im.size[1],
                 "image_rel": src_rel,
                 "depth_rel": depth_rel,
-                "scene_priors": {k: v for k, v in priors.items() if k != "objects"},
+                "scene_priors": {k: v for k, v in priors.items() if k not in ("objects", "objects_3d")},
                 "objects": valid_objs,
                 "cached_at_unix": round(time.time(), 2),
             }
