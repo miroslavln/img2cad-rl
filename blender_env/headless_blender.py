@@ -300,6 +300,7 @@ _BLENDER_HARNESS_TEMPLATE = textwrap.dedent(
         # BVH triangle intersection check between distinct objects
         # Require >1.5cm 3D AABB penetration in X, Y, and Z first so flush surface/floor contact (0mm penetration) is never penalized
         collision_pairs = 0
+        colliding_names = []
         eps = 0.015
         for i in range(len(bvh_trees)):
             ax0, ax1, ay0, ay1, az0, az1 = aabbs[i]
@@ -323,6 +324,8 @@ _BLENDER_HARNESS_TEMPLATE = textwrap.dedent(
                 overlaps = bvh_trees[i].overlap(bvh_trees[j])
                 if len(overlaps) > 4:
                     collision_pairs += 1
+                    if len(colliding_names) < 12:
+                        colliding_names.append([ni, nj])
 
         # 2. Camera frustum & raycast line-of-sight visibility check (focusing on foreground props if present)
         cam_obj = scene.camera
@@ -415,9 +418,18 @@ _BLENDER_HARNESS_TEMPLATE = textwrap.dedent(
             top_cam.rotation_euler = (0.0, 0.0, 0.0)
 
             orig_cam = scene.camera
+            hidden_ceilings = []
+            for o in meshes:
+                low_n = o.name.lower()
+                if any(k in low_n for k in ("ceiling", "roof", "dome", "lintel")):
+                    if not o.hide_render:
+                        o.hide_render = True
+                        hidden_ceilings.append(o)
             scene.camera = top_cam
             scene.render.filepath = str(OUT_TOP_RENDER)
             bpy.ops.render.render(write_still=True)
+            for o in hidden_ceilings:
+                o.hide_render = False
             scene.camera = orig_cam
 
         n_m = len(meshes)
@@ -439,6 +451,7 @@ _BLENDER_HARNESS_TEMPLATE = textwrap.dedent(
                     "material_names": sorted(used_materials),
                     "floating_ratio": round(float_ratio, 4),
                     "collision_pairs": collision_pairs,
+                    "colliding_object_pairs": colliding_names,
                     "camera_visible_ratio": round(cam_vis_ratio, 4),
                     "camera_unoccluded_ratio": round(cam_unocc_ratio, 4),
                     "physics_reward": round(physics_reward, 4),
