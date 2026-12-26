@@ -17,6 +17,10 @@ Minimal, fast CPU-only RL environment and verifiable 3D reward evaluator for tra
 - `blender_env/reward.py` — 4-gate anti-reward-hacking Blender scene evaluator (`R_physics`, `R_completeness`, `R_camera_light`, and `R_visual` SSIM/edge/color/CLIP) + drop-in `trl_grpo_blender_reward_fn`.
 - `blender_env/dataset.py` — Streams real `(instruction, bpy_script)` tasks from `FreedomIntelligence/BlendNet` (~12k rows) + 6 procedural PBR environments, rendering target Cycles images into an Arrow `Dataset` for `train_grpo.py --env blender`.
 - `run_blender_evals.py` — 7-scene adversarial anti-reward-hacking unit suite + 3-scene `BlenderBench-Mini` inverse-rendering benchmark producing visual contact sheets and JSON reports.
+- `blender_env/scene_lib.py` — High-level photorealistic Blender 4.2 architectural & CC0 Poly Haven asset library (enclosed sunlit rooms, sheer drapes, conservatories, shoji walls, `place_glb` for `Hunyuan3D-2` meshes, and AABB bounds).
+- `blender_env/tool_agent.py`, `train_tool_sft.py`, `run_tool_agent_eval.py` — Phase 9 autonomous `<tool_call>` VLM agent driving live `Tencent/Hunyuan3D-2` + PBR texture painting + headless Blender 4.2 Cycles.
+- `run_nano_banana_eval.py` & `run_hunyuan_scene_eval.py` — 12-scene `Nano Banana v2` photorealistic benchmark (4 In-Domain + 8 Out-of-Domain) with PBR-painted `Hunyuan3D-2` hero `.glb` generation and multi-turn visual-diff refinement.
+- `docs/NEXT_GEN_32B_ARCHITECTURE.md` — Complete Phases 1–9 empirical post-mortem (`7B` RL vs `32B` zero-shot vs Phase 9 tool agent) and clean-slate **`Qwen2.5-VL-32B` v2 architecture blueprint**.
 - `docker/Dockerfile.vast` & `vast/` — Turnkey Vast.ai CUDA 12.4 + Headless Blender 4.2 LTS Docker image, GHCR publish workflow, and Vast.ai CLI deployment scripts.
 - `run_demo.py` — Streams real pairs from `CADCODER/GenCAD-Code` on Hugging Face and runs a 4-turn self-correcting CAD episode.
 
