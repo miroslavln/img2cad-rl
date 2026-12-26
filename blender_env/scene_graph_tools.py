@@ -140,6 +140,108 @@ def _clamp_xyz(val: Any, default: tuple[float, float, float]) -> tuple[float, fl
     return default
 
 
+def _first_float(val: Any, default: float) -> float:
+    if isinstance(val, (list, tuple)) and val:
+        val = val[0]
+    try:
+        return float(val)
+    except Exception:
+        return default
+
+
+def compute_reprojection_alignment(
+    projected_boxes_2d: list[dict[str, Any]],
+    target_detections: list[dict[str, Any]],
+) -> tuple[float, list[str]]:
+    """Match rendered 3D objects' projected 2D boxes against target photo `bbox_2d`s (`[0..1000]`).
+
+    Returns `(mean_alignment_score_in_0_1, actionable_coordinate_nudge_hints)`.
+    """
+    if not target_detections:
+        return (0.5 if projected_boxes_2d else 0.0), []
+    if not projected_boxes_2d:
+        return 0.0, ["- SCREEN ALIGNMENT: No foreground objects visible in camera view; check `xy` and `cam_target`."]
+
+    used_proj: set[int] = set()
+    pair_scores: list[float] = []
+    hints: list[str] = []
+
+    for det in target_detections:
+        tb = det.get("bbox_2d")
+        if not isinstance(tb, (list, tuple)) or len(tb) != 4:
+            continue
+        tx1, ty1, tx2, ty2 = [float(v) for v in tb]
+        tw = max(10.0, tx2 - tx1)
+        th = max(10.0, ty2 - ty1)
+        tcx, tcy = 0.5 * (tx1 + tx2), 0.5 * (ty1 + ty2)
+        t_label = str(det.get("label", "object")).lower()
+        t_tokens = {tok for tok in re.split(r"[^a-z0-9]+", t_label) if len(tok) >= 3}
+
+        best_j = -1
+        best_val = -1.0
+        best_iou = 0.0
+        for j, pb_entry in enumerate(projected_boxes_2d):
+            if j in used_proj:
+                continue
+            pb = pb_entry.get("bbox_2d", [0, 0, 0, 0])
+            px1, py1, px2, py2 = [float(v) for v in pb]
+            ix1, iy1 = max(tx1, px1), max(ty1, py1)
+            ix2, iy2 = min(tx2, px2), min(ty2, py2)
+            inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+            area_t = tw * th
+            area_p = max(10.0, px2 - px1) * max(10.0, py2 - py1)
+            iou = inter / max(area_t + area_p - inter, 1.0)
+
+            pcx, pcy = 0.5 * (px1 + px2), 0.5 * (py1 + py2)
+            center_dist = ((tcx - pcx) ** 2 + (tcy - pcy) ** 2) ** 0.5 / 1414.0
+            prox = max(0.0, 1.0 - 2.0 * center_dist)
+            p_tokens = {tok for tok in re.split(r"[^a-z0-9]+", str(pb_entry.get("name", "")).lower()) if len(tok) >= 3}
+            sem_bonus = 0.15 if (t_tokens & p_tokens) else 0.0
+            score = 0.65 * iou + 0.35 * prox + sem_bonus
+            if score > best_val:
+                best_val = score
+                best_iou = iou
+                best_j = j
+
+        if best_j >= 0:
+            used_proj.add(best_j)
+            pb_entry = projected_boxes_2d[best_j]
+            pb = pb_entry["bbox_2d"]
+            px1, py1, px2, py2 = [float(v) for v in pb]
+            pcx, pcy = 0.5 * (px1 + px2), 0.5 * (py1 + py2)
+            ph = max(10.0, py2 - py1)
+            center_dist = ((tcx - pcx) ** 2 + (tcy - pcy) ** 2) ** 0.5 / 1414.0
+            # Smooth alignment score combining strict 2D BBox IoU + smooth screen-center proximity
+            align_s = min(1.0, 0.60 * best_iou + 0.40 * max(0.0, 1.0 - 2.2 * center_dist))
+            pair_scores.append(align_s)
+
+            dx_screen = tcx - pcx
+            scale_ratio = ph / th
+            cur_xy = pb_entry.get("xy", [0.0, 0.2])
+            if abs(dx_screen) > 85.0 and len(hints) < 3:
+                nudge_x = round(cur_xy[0] + (dx_screen / 1000.0) * 2.4, 2)
+                hints.append(
+                    f"- 2D ALIGNMENT (`{pb_entry['name']}` vs `{det.get('label')}`): rendered at screen x={int(pcx)} "
+                    f"(target x={int(tcx)}). Try `upsert_object(name='{pb_entry['name']}', xy=[{nudge_x}, {cur_xy[1]}])`."
+                )
+            elif (scale_ratio < 0.62 or scale_ratio > 1.55) and len(hints) < 3:
+                nudge_y = round(cur_xy[1] + (-0.55 if scale_ratio < 0.62 else 0.55), 2)
+                hints.append(
+                    f"- 2D SCALE/DEPTH (`{pb_entry['name']}`): projects {scale_ratio:.2f}x target height. "
+                    f"Adjust depth `xy=[{cur_xy[0]}, {nudge_y}]` or `target_height_m`."
+                )
+        else:
+            pair_scores.append(0.0)
+            if len(hints) < 3:
+                hints.append(
+                    f"- MISSING HERO OBJECT: `{det.get('label')}` (target bbox={det.get('bbox_2d')}, est_xy={det.get('est_xy_m')}) "
+                    "is missing from camera view; add it with `upsert_object`."
+                )
+
+    mean_score = round(sum(pair_scores) / max(len(pair_scores), 1), 4)
+    return mean_score, hints
+
+
 def _safe_ident(name: str, prefix: str = "Obj") -> str:
     s = re.sub(r"[^a-zA-Z0-9_]+", "_", str(name or prefix)).strip("_")
     if not s or s[0].isdigit():
@@ -178,6 +280,47 @@ class DeclarativeSceneGraph:
     )
     objects: dict[str, dict[str, Any]] = field(default_factory=dict)
     glb_registry: dict[str, str] = field(default_factory=dict)
+    glb_entries: list[dict[str, Any]] = field(default_factory=list)
+
+    def _match_registered_glb(self, obj_name: str, source_str: str, cur_kind: str) -> Optional[str]:
+        """Fuzzy-match an object against the scene's bespoke PBR-painted Hunyuan3D-2 `.glb` assets."""
+        if cur_kind in ("rug", "wall_art", "pendant_lamp", "arch"):
+            return None
+        if source_str.endswith(".glb") and Path(source_str).exists():
+            return source_str
+        if not self.glb_entries and not self.glb_registry:
+            return None
+
+        low_n = obj_name.lower()
+        low_s = source_str.lower()
+        if low_s in self.glb_registry and Path(self.glb_registry[low_s]).exists():
+            return self.glb_registry[low_s]
+        if low_n in self.glb_registry and Path(self.glb_registry[low_n]).exists():
+            return self.glb_registry[low_n]
+
+        # Tokenize object name (`ChairLeft` -> `chair`, `left`; `NavySofa` -> `navy`, `sofa`)
+        camel_split = re.sub(r"([a-z])([A-Z])", r"\1_\2", obj_name).lower()
+        q_tokens = {t for t in re.split(r"[^a-z0-9]+", f"{camel_split} {low_s}") if len(t) >= 3}
+        already_used = {o.get("source") for n, o in self.objects.items() if n != obj_name and o.get("kind") == "glb"}
+
+        best_path: Optional[str] = None
+        best_rank = (0, 0)
+        for entry in self.glb_entries:
+            gp = str(entry.get("glb_path", ""))
+            if not gp or not Path(gp).exists():
+                continue
+            elabel = str(entry.get("label", "")).lower()
+            etokens = {t for t in re.split(r"[^a-z0-9]+", elabel) if len(t) >= 3}
+            overlap = len(q_tokens & etokens)
+            substr = 1 if (elabel in low_n or low_n in elabel) else 0
+            if overlap == 0 and substr == 0:
+                continue
+            unused_bonus = 1 if gp not in already_used else 0
+            rank = (overlap + substr, unused_bonus)
+            if rank > best_rank:
+                best_rank = rank
+                best_path = gp
+        return best_path
 
     def apply_set_environment(self, args: dict[str, Any]) -> dict[str, Any]:
         e = self.env
@@ -259,10 +402,10 @@ class DeclarativeSceneGraph:
         if "cam_target" in args:
             e["cam_target"] = _clamp_xyz(args["cam_target"], e["cam_target"])
         if "lens" in args:
-            try:
-                e["lens"] = int(max(22, min(75, float(args["lens"]))))
-            except Exception:
-                pass
+            raw_lens = _first_float(args["lens"], float(e["lens"]))
+            if 1.5 <= raw_lens <= 9.5:
+                raw_lens *= 10.0  # Auto-correct typo e.g. `4.2` -> `42` mm
+            e["lens"] = int(max(24, min(75, raw_lens)))
         return {"ok": True, "env": e}
 
     def apply_upsert_object(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -290,17 +433,19 @@ class DeclarativeSceneGraph:
         if "kind" in args:
             cur["kind"] = str(args["kind"]).lower().strip()
         if "source" in args and args["source"] is not None:
-            src = str(args["source"]).strip()
-            # Auto-resolve registered GLB alias
-            if src in self.glb_registry:
-                src = self.glb_registry[src]
-                cur["kind"] = "glb"
-            elif src.endswith(".glb"):
-                cur["kind"] = "glb"
-            cur["source"] = src
-        elif name.lower() in self.glb_registry and "kind" not in args:
-            cur["source"] = self.glb_registry[name.lower()]
+            cur["source"] = str(args["source"]).strip()
+
+        # Guard against mismatched Poly Haven IDs like name='desk' + source='desk_lamp_arm_01'
+        low_nm = name.lower()
+        low_src = str(cur.get("source", "")).lower()
+        if "desk" in low_nm and "lamp" not in low_nm and "lamp" in low_src:
+            cur["source"] = "metal_office_desk"
+
+        # Priority auto-bind to the scene's bespoke PBR-painted Hunyuan3D-2 `.glb` whenever a hero match exists!
+        matched_glb = self._match_registered_glb(name, str(cur.get("source", "")), cur["kind"])
+        if matched_glb:
             cur["kind"] = "glb"
+            cur["source"] = matched_glb
 
         if "xy" in args:
             cur["xy"] = _clamp_xy(args["xy"], cur["xy"])
@@ -316,35 +461,23 @@ class DeclarativeSceneGraph:
         if "on_top_of" in args:
             cur["on_top_of"] = _safe_ident(str(args["on_top_of"])) if args["on_top_of"] else None
         if "target_height_m" in args:
-            try:
-                cur["target_height_m"] = round(max(0.08, min(4.0, float(args["target_height_m"]))), 2)
-            except Exception:
-                pass
+            cur["target_height_m"] = round(max(0.08, min(4.0, _first_float(args["target_height_m"], cur["target_height_m"]))), 2)
         if "size" in args and isinstance(args["size"], (list, tuple)) and len(args["size"]) >= 2:
             try:
-                sx = round(max(0.08, min(8.0, float(args["size"][0]))), 2)
-                sy = round(max(0.08, min(8.0, float(args["size"][1]))), 2)
-                sz = round(max(0.05, min(5.0, float(args["size"][2]))), 2) if len(args["size"]) >= 3 else cur["target_height_m"]
+                sx = round(max(0.08, min(8.0, _first_float(args["size"][0], 1.0))), 2)
+                sy = round(max(0.08, min(8.0, _first_float(args["size"][1], 1.0))), 2)
+                sz = round(max(0.05, min(5.0, _first_float(args["size"][2], cur["target_height_m"]))), 2) if len(args["size"]) >= 3 else cur["target_height_m"]
                 cur["size"] = (sx, sy, sz)
             except Exception:
                 pass
         if "rot_z_deg" in args:
-            try:
-                cur["rot_z_deg"] = round(float(args["rot_z_deg"]) % 360.0, 1)
-            except Exception:
-                pass
+            cur["rot_z_deg"] = round(_first_float(args["rot_z_deg"], cur["rot_z_deg"]) % 360.0, 1)
         if "color_rgb" in args and args["color_rgb"] is not None:
             cur["color_rgb"] = _clamp_rgb(args["color_rgb"])
         if "metallic" in args:
-            try:
-                cur["metallic"] = round(max(0.0, min(1.0, float(args["metallic"]))), 2)
-            except Exception:
-                pass
+            cur["metallic"] = round(max(0.0, min(1.0, _first_float(args["metallic"], cur["metallic"]))), 2)
         if "roughness" in args:
-            try:
-                cur["roughness"] = round(max(0.05, min(0.95, float(args["roughness"]))), 2)
-            except Exception:
-                pass
+            cur["roughness"] = round(max(0.05, min(0.95, _first_float(args["roughness"], cur["roughness"]))), 2)
 
         self.objects[name] = cur
         return {"ok": True, "object": cur, "total_objects": len(self.objects)}
@@ -558,10 +691,12 @@ class AtomicSceneSession:
         self.current_turn = 1
         self.episode = AtomicEpisodeResult(scene_id=scene_id)
 
+        self.target_detections: list[dict[str, Any]] = list(preloaded_glbs or [])
         for g in preloaded_glbs or []:
             if g.get("glb_path") and g.get("label"):
                 lbl = _safe_ident(g["label"]).lower()
                 self.graph.glb_registry[lbl] = str(g["glb_path"])
+                self.graph.glb_entries.append(dict(g))
 
     def execute_call(self, call: dict[str, Any]) -> tuple[dict[str, Any], Optional[Image.Image]]:
         name = str(call.get("name", "")).strip()
@@ -638,12 +773,14 @@ class AtomicSceneSession:
                 self.episode.best_render_path = cam_png if bres.ok and cam_png.exists() else None
 
             colliding_pairs = (bres.diagnostics or {}).get("colliding_object_pairs", []) if bres.ok else []
-            notes: list[str] = []
+            proj_boxes = (bres.diagnostics or {}).get("projected_boxes_2d", []) if bres.ok else []
+            r_reproj, align_hints = compute_reprojection_alignment(proj_boxes, self.target_detections)
+            notes: list[str] = list(align_hints)
             if bres.ok and cam_png.exists():
                 cam_im = Image.open(cam_png).convert("RGB")
                 top_im = Image.open(top_png).convert("RGB") if top_png.exists() else None
                 vis_panel = make_three_panel_feedback_image(self.target_image, cam_im, top_im)
-                notes = compute_visual_diff_diagnostics(self.target_image, cam_im)
+                notes.extend(compute_visual_diff_diagnostics(self.target_image, cam_im))
 
             res = {
                 "ok": bres.ok,
@@ -652,11 +789,12 @@ class AtomicSceneSession:
                 "r_physics": round(rb.r_physics, 3),
                 "r_camera_light": round(rb.r_camera_light, 3),
                 "r_visual": round(rb.r_visual, 3),
+                "r_reproj_2d": r_reproj,
                 "collision_pairs_count": rb.collision_pairs,
                 "colliding_object_pairs": colliding_pairs,
                 "floating_ratio": round(rb.floating_ratio, 3),
                 "camera_visible_ratio": round(rb.camera_visible_ratio, 3),
-                "visual_notes": notes[:3],
+                "visual_notes": notes[:4],
             }
 
         elif name == "finish_scene":

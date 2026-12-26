@@ -335,9 +335,34 @@ _BLENDER_HARNESS_TEMPLATE = textwrap.dedent(
 
         in_frustum_count = 0
         unoccluded_count = 0
+        projected_boxes_2d = []
         for idx in eval_indices:
             obj = meshes[idx]
             x0, x1, y0, y1, z0, z1 = aabbs[idx]
+            # Project all 8 world-space AABB corners into normalized [0, 1000] top-left screen coordinates
+            proj_us = []
+            proj_vs = []
+            for cx_i in (x0, x1):
+                for cy_i in (y0, y1):
+                    for cz_i in (z0, z1):
+                        c_ndc = world_to_camera_view(scene, cam_obj, Vector((cx_i, cy_i, cz_i)))
+                        if c_ndc.z > 0.05:
+                            proj_us.append(c_ndc.x * 1000.0)
+                            proj_vs.append((1.0 - c_ndc.y) * 1000.0)
+            if proj_us and proj_vs:
+                bx1 = int(max(0.0, min(1000.0, min(proj_us))))
+                by1 = int(max(0.0, min(1000.0, min(proj_vs))))
+                bx2 = int(max(0.0, min(1000.0, max(proj_us))))
+                by2 = int(max(0.0, min(1000.0, max(proj_vs))))
+                if (bx2 - bx1) >= 8 and (by2 - by1) >= 8:
+                    projected_boxes_2d.append(
+                        {
+                            "name": obj.name,
+                            "bbox_2d": [bx1, by1, bx2, by2],
+                            "xy": [round(0.5 * (x0 + x1), 3), round(0.5 * (y0 + y1), 3)],
+                            "height_m": round(z1 - z0, 3),
+                        }
+                    )
             sample_pts = [
                 centers[idx],
                 Vector((0.5 * (x0 + x1), 0.5 * (y0 + y1), z0 + 0.75 * (z1 - z0))),
@@ -452,6 +477,7 @@ _BLENDER_HARNESS_TEMPLATE = textwrap.dedent(
                     "floating_ratio": round(float_ratio, 4),
                     "collision_pairs": collision_pairs,
                     "colliding_object_pairs": colliding_names,
+                    "projected_boxes_2d": projected_boxes_2d,
                     "camera_visible_ratio": round(cam_vis_ratio, 4),
                     "camera_unoccluded_ratio": round(cam_unocc_ratio, 4),
                     "physics_reward": round(physics_reward, 4),

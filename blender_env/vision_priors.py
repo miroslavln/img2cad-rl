@@ -93,8 +93,30 @@ class MetricDepthPriorExtractor:
         depth = self._predict_depth_m(rgb)
 
         low_prompt = prompt_hint.lower()
-        is_outdoor = any(k in low_prompt for k in ("courtyard", "patio", "garden", "outdoor", "colonnade", "plaza"))
         is_conservatory = any(k in low_prompt for k in ("conservatory", "greenhouse", "glasshouse"))
+        is_colonnade = any(k in low_prompt for k in ("colonnade", "limestone arches", "three arches", "three-bay"))
+        is_zen_patio = any(k in low_prompt for k in ("shoji", "zen", "tatami", "japanese"))
+        is_outdoor = is_colonnade or is_zen_patio or any(
+            k in low_prompt for k in ("courtyard", "patio", "garden", "outdoor", "plaza")
+        )
+        if is_conservatory:
+            env_kind = "conservatory"
+        elif is_colonnade:
+            env_kind = "colonnade"
+        elif is_zen_patio:
+            env_kind = "zen_patio"
+        elif is_outdoor:
+            env_kind = "outdoor"
+        else:
+            env_kind = "room"
+
+        if any(k in low_prompt for k in ("factory", "industrial", "loft", "steel-grid", "steel grid")):
+            window_style = "factory"
+        elif any(k in low_prompt for k in ("arched window", "bistro", "parisian", "cafe")):
+            window_style = "arched"
+        else:
+            window_style = "modern"
+        has_curtains = any(k in low_prompt for k in ("curtain", "drape", "sheer"))
 
         # Estimate room dimensions from metric depth quantiles
         far_d = float(np.percentile(depth, 88))
@@ -177,9 +199,11 @@ class MetricDepthPriorExtractor:
             anchored_objs.append(entry)
 
         return {
-            "env_kind": "conservatory" if is_conservatory else ("outdoor" if is_outdoor else "room"),
+            "env_kind": env_kind,
             "room_size_m": [room_width, room_depth, room_height],
             "window_side": window_side,
+            "window_style": window_style,
+            "curtains": has_curtains,
             "floor_rgb": floor_rgb,
             "wall_rgb": wall_rgb,
             "camera_loc": cam_loc,
@@ -193,9 +217,11 @@ class MetricDepthPriorExtractor:
 def format_geometry_prior_for_prompt(prior: dict[str, Any]) -> str:
     """Format metric 3D priors into a compact prompt block for Turn 1."""
     w, d, h = prior["room_size_m"]
+    wstyle = prior.get("window_style", "modern")
+    curt = prior.get("curtains", False)
     lines = [
         "Metric 3D Vision Prior (`analyze_photo_geometry`):",
-        f"- Suggested environment: kind='{prior['env_kind']}', width={w}, depth={d}, height={h}, window_side='{prior['window_side']}'",
+        f"- Suggested environment: kind='{prior['env_kind']}', width={w}, depth={d}, height={h}, window_side='{prior['window_side']}', window_style='{wstyle}', curtains={curt}",
         f"- Suggested camera: cam_loc={prior['camera_loc']}, cam_target={prior['camera_target']}, lens={prior['lens_mm']}",
         f"- Sampled surface colors: floor_rgb={prior['floor_rgb']}, wall_rgb={prior['wall_rgb']}, target_luminance={prior['mean_luminance']}",
     ]

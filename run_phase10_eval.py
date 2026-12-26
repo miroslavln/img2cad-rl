@@ -83,7 +83,7 @@ def evaluate_phase10_benchmark(
         prompt_str = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
         inputs = processor(text=[prompt_str], images=images, return_tensors="pt")
         inputs = {k: (v.to(device) if hasattr(v, "to") else v) for k, v in inputs.items()}
-        kwargs: dict[str, Any] = {"max_new_tokens": 768}
+        kwargs: dict[str, Any] = {"max_new_tokens": 1152}
         if temp > 0.0:
             kwargs.update({"do_sample": True, "temperature": temp, "top_p": 0.92})
         else:
