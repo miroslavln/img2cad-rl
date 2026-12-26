@@ -247,10 +247,10 @@ def train_tool_sft(
     batch_size: int = 1,
     grad_accum: int = 4,
 ) -> Path:
-    import torch
-    from trl import SFTConfig, SFTTrainer
     from unsloth import FastVisionModel
     from unsloth.trainer import UnslothVisionDataCollator
+    import torch
+    from trl import SFTConfig, SFTTrainer
 
     out_dir.mkdir(parents=True, exist_ok=True)
     examples = build_tool_sft_conversations(out_dir / "sft_renders")
@@ -280,7 +280,7 @@ def train_tool_sft(
 
     trainer = SFTTrainer(
         model=model,
-        tokenizer=tokenizer,
+        processing_class=tokenizer,
         data_collator=UnslothVisionDataCollator(model, tokenizer),
         train_dataset=examples,
         args=SFTConfig(
