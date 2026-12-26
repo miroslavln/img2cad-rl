@@ -203,6 +203,10 @@ def make_phase11_grpo_reward_fn(work_dir: Path, samples: int = 10, resolution: i
     step_counter = {"n": 0}
 
     def reward_fn(prompts, completions, image=None, caption=None, target_dets_json=None, **kwargs) -> list[float]:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
         step_counter["n"] += 1
         scores: list[float] = []
         reproj_scores: list[float] = []
