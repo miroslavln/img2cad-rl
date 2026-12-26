@@ -658,7 +658,7 @@ def main() -> None:
     p.add_argument("--work-dir", default="/workspace/s3_precache_work", help="Local scratch directory")
     p.add_argument("--shard-id", type=int, default=0, help="0-indexed worker shard ID (0..num_shards-1)")
     p.add_argument("--num-shards", type=int, default=16, help="Total parallel GPU shards (default 16 for 4x4 GPUs)")
-    p.add_argument("--commit-every", type=int, default=25, help="Photos per Hunyuan3D-2->S3 checkpoint batch")
+    p.add_argument("--commit-every", type=int, default=15, help="Photos per Hunyuan3D-2->S3 checkpoint batch")
     p.add_argument("--nano-banana-only", action="store_true", help="Only cache the 12 Nano Banana v2 benchmark photos")
     p.add_argument("--local-images-dir", default=None, help="Optional local Hypersim/photo folder override")
     p.add_argument("--hypersim-count", type=int, default=525, help="Photos from omrastogi/Hypersim-Processed")
