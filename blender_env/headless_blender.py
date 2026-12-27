@@ -270,18 +270,8 @@ _BLENDER_HARNESS_TEMPLATE = textwrap.dedent(
             centers.append(
                 Vector((0.5 * (aabb[0] + aabb[1]), 0.5 * (aabb[2] + aabb[3]), 0.5 * (aabb[4] + aabb[5])))
             )
-            lname = obj.name.lower()
-            is_structural.append(
-                any(
-                    tag in lname
-                    for tag in (
-                        "floor", "ground", "wall", "ceiling", "room", "baseboard", "rug",
-                        "window", "art", "pendant", "chandelier", "curtain", "drape", "pane",
-                        "colonnade", "conservatory", "shoji", "deck", "arch",
-                        "roof", "eave", "rafter", "spandrel", "entablature", "villa",
-                    )
-                )
-            )
+            # Architectural structure status comes strictly from typed custom properties set by scene_lib builders
+            is_structural.append(bool(obj.get("is_structural", False)))
 
             bm = bmesh.new()
             bm.from_object(obj, depsgraph)
@@ -319,8 +309,8 @@ _BLENDER_HARNESS_TEMPLATE = textwrap.dedent(
                 ni, nj = meshes[i].name, meshes[j].name
                 if "_" in ni and "_" in nj and ni.split("_", 1)[0] == nj.split("_", 1)[0]:
                     continue
-                # Furniture resting on a thin floor rug is physically valid
-                if ("rug" in ni.lower()) or ("rug" in nj.lower()):
+                # Furniture resting on a thin floor rug (marked via typed `is_rug` custom property) is physically valid
+                if bool(meshes[i].get("is_rug", False)) or bool(meshes[j].get("is_rug", False)):
                     continue
                 bx0, bx1, by0, by1, bz0, bz1 = aabbs[j]
                 if (
@@ -392,7 +382,7 @@ _BLENDER_HARNESS_TEMPLATE = textwrap.dedent(
                         hit_is_glass_or_border = (
                             hit
                             and hit_obj is not None
-                            and any(wt in hit_obj.name.lower() for wt in ("windowpane", "windowplant", "pane"))
+                            and bool(hit_obj.get("is_glass_or_border", False))
                         )
                         if (not hit) or hit_is_glass_or_border or (hit_obj == obj) or ((loc - pt).length <= 0.25 * max(x1 - x0, y1 - y0, z1 - z0, 0.2)):
                             pt_unoccluded = True
@@ -471,7 +461,13 @@ _BLENDER_HARNESS_TEMPLATE = textwrap.dedent(
             scene.camera = orig_cam
 
         n_m = len(meshes)
-        float_ratio = (floating_count / n_m) if n_m > 0 else 1.0
+        n_props = len(prop_indices)
+        if n_m == 0:
+            float_ratio = 1.0
+        elif n_props > 0:
+            float_ratio = floating_count / n_props
+        else:
+            float_ratio = 0.0
         r_nonempty = 1.0 if n_m >= 1 else 0.0
         r_support = 1.0 - float_ratio
         r_collision = math.exp(-0.65 * collision_pairs)

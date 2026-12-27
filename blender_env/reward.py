@@ -200,6 +200,7 @@ def _get_clip_model(clip_model_id: str = "openai/clip-vit-base-patch32") -> tupl
     import torch
     from transformers import CLIPModel, CLIPProcessor
 
+    clip_model_id = os.environ.get("BLENDER_CLIP_MODEL", clip_model_id)
     with _CLIP_LOCK:
         if clip_model_id not in _CLIP_CACHE:
             proc = CLIPProcessor.from_pretrained(clip_model_id)

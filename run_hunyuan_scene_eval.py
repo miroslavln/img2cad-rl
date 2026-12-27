@@ -386,7 +386,13 @@ for idx, job in enumerate(jobs):
         if obj is None:
             continue
         for yaw in (0, 90, 180, 270):
-            obj.rotation_euler = (0.0, 0.0, math.radians(yaw))
+            sl._set_yaw_deg(obj, yaw)
+            b = sl.bounds(obj)
+            obj.location = (
+                obj.location.x - 0.5 * (b["min_x"] + b["max_x"]),
+                obj.location.y - 0.5 * (b["min_y"] + b["max_y"]),
+                obj.location.z - b["min_z"],
+            )
             bpy.context.view_layer.update()
             scene.render.filepath = f"{{job['out_prefix']}}_{{yaw}}.png"
             bpy.ops.render.render(write_still=True)

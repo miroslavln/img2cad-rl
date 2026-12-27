@@ -74,7 +74,7 @@ m_granite = sl.pbr_mat("GranitePlinthMat", color=(0.16, 0.18, 0.20), roughness=0
 m_bronze = sl.pbr_mat("BronzeOrbMat", color=(0.80, 0.52, 0.22), metallic=0.94, roughness=0.14)
 
 sl.add_floor("CourtyardFloor", size=(14.0, 14.0), mat=m_plaza)
-sl.add_box("CourtyardLowWall", xy=(0.0, 3.6), size=(14.0, 0.35, 1.15), z_base=0.0, mat=m_stone, bevel=0.02)
+sl.add_wall("CourtyardLowWall", xy=(0.0, 3.6), width=14.0, height=1.15, thickness=0.35, mat=m_stone)
 sl.add_arch("LimestoneArch", xy=(0.0, 0.75), span=2.0, pillar_h=2.55, pillar_r=0.25, lintel_h=0.46, mat=m_stone)
 sl.add_cyl("GranitePlinth", xy=(0.0, -0.55), radius=0.42, height=1.02, z_base=0.0, mat=m_granite, bevel=0.012)
 sl.add_sphere("BronzeSphere", xy=(0.0, -0.55), radius=0.36, z_base=1.02, mat=m_bronze)
@@ -273,7 +273,7 @@ m_shoji = sl.pbr_mat("ShojiWallMat", color=(0.92, 0.90, 0.85), roughness=0.78)
 m_stone = sl.pbr_mat("StoneMat", color=(0.56, 0.56, 0.53), roughness=0.78)
 
 sl.add_floor("GravelGround", size=(12.0, 12.0), mat=m_gravel)
-sl.add_box("CedarDeck", xy=(0.0, 1.15), size=(5.2, 2.4, 0.14), z_base=0.0, mat=m_deck, bevel=0.01)
+sl.mark_structural(sl.add_box("CedarDeck", xy=(0.0, 1.15), size=(5.2, 2.4, 0.14), z_base=0.0, mat=m_deck, bevel=0.01), is_floor_like=True)
 sl.add_wall("ShojiBackWall", xy=(0.0, 2.35), width=5.2, height=2.6, mat=m_shoji)
 sl.place_asset("Lantern_01", name="StoneLantern", xy=(1.35, -0.55), z_base=0.0, target_height=0.95)
 sl.place_asset("potted_plant_01", name="BonsaiPlanter", xy=(-1.15, 0.95), z_base=0.14, target_height=0.88)

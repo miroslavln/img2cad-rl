@@ -1,0 +1,719 @@
+{
+  "evaluated_real_assets": 22,
+  "calibrated_yaw_histogram_deg": {
+    "0": 15,
+    "90": 3,
+    "180": 4,
+    "270": 0
+  },
+  "non_zero_yaw_fraction": 0.3182,
+  "near_tie_front_back_180_count": 6,
+  "mean_best_match_score": 0.6764,
+  "contact_sheet_png": "outputs/s0_audit/s3_real_yaw_spotcheck.png",
+  "results": [
+    {
+      "pair_id": "ade_in_000280__0_chair",
+      "photo_id": "ade_in_000280",
+      "label": "chair",
+      "stored_canonical_yaw_deg": 0.0,
+      "calibrated_yaw_deg": 180,
+      "second_best_yaw_deg": 270,
+      "top1_top2_margin": 0.0131,
+      "front_back_180_margin": 0.0149,
+      "scores_by_yaw": {
+        "0": {
+          "score": 0.7359,
+          "sil_iou": 0.609,
+          "rgb_sim": 0.8909
+        },
+        "90": {
+          "score": 0.7374,
+          "sil_iou": 0.6129,
+          "rgb_sim": 0.8895
+        },
+        "180": {
+          "score": 0.7508,
+          "sil_iou": 0.6244,
+          "rgb_sim": 0.9052
+        },
+        "270": {
+          "score": 0.7377,
+          "sil_iou": 0.615,
+          "rgb_sim": 0.8877
+        }
+      }
+    },
+    {
+      "pair_id": "ade_in_000280__1_chair",
+      "photo_id": "ade_in_000280",
+      "label": "chair",
+      "stored_canonical_yaw_deg": 0.0,
+      "calibrated_yaw_deg": 0,
+      "second_best_yaw_deg": 90,
+      "top1_top2_margin": 0.0,
+      "front_back_180_margin": 0.0,
+      "scores_by_yaw": {
+        "0": {
+          "score": 0.0,
+          "sil_iou": 0.0,
+          "rgb_sim": 0.0
+        },
+        "90": {
+          "score": 0.0,
+          "sil_iou": 0.0,
+          "rgb_sim": 0.0
+        },
+        "180": {
+          "score": 0.0,
+          "sil_iou": 0.0,
+          "rgb_sim": 0.0
+        },
+        "270": {
+          "score": 0.0,
+          "sil_iou": 0.0,
+          "rgb_sim": 0.0
+        }
+      }
+    },
+    {
+      "pair_id": "ade_in_000280__2_chair",
+      "photo_id": "ade_in_000280",
+      "label": "chair",
+      "stored_canonical_yaw_deg": 0.0,
+      "calibrated_yaw_deg": 0,
+      "second_best_yaw_deg": 180,
+      "top1_top2_margin": 0.1092,
+      "front_back_180_margin": 0.1092,
+      "scores_by_yaw": {
+        "0": {
+          "score": 0.3674,
+          "sil_iou": 0.0002,
+          "rgb_sim": 0.8163
+        },
+        "90": {
+          "score": 0.2319,
+          "sil_iou": 0.0035,
+          "rgb_sim": 0.511
+        },
+        "180": {
+          "score": 0.2582,
+          "sil_iou": 0.0004,
+          "rgb_sim": 0.5734
+        },
+        "270": {
+          "score": 0.2402,
+          "sil_iou": 0.0035,
+          "rgb_sim": 0.5295
+        }
+      }
+    },
+    {
+      "pair_id": "ade_in_003140__0_bed",
+      "photo_id": "ade_in_003140",
+      "label": "bed",
+      "stored_canonical_yaw_deg": 0.0,
+      "calibrated_yaw_deg": 0,
+      "second_best_yaw_deg": 270,
+      "top1_top2_margin": 0.003,
+      "front_back_180_margin": 0.108,
+      "scores_by_yaw": {
+        "0": {
+          "score": 0.729,
+          "sil_iou": 0.6654,
+          "rgb_sim": 0.8067
+        },
+        "90": {
+          "score": 0.6398,
+          "sil_iou": 0.5364,
+          "rgb_sim": 0.7661
+        },
+        "180": {
+          "score": 0.621,
+          "sil_iou": 0.5041,
+          "rgb_sim": 0.764
+        },
+        "270": {
+          "score": 0.726,
+          "sil_iou": 0.6493,
+          "rgb_sim": 0.8197
+        }
+      }
+    },
+    {
+      "pair_id": "ade_in_003140__1_bed",
+      "photo_id": "ade_in_003140",
+      "label": "bed",
+      "stored_canonical_yaw_deg": 0.0,
+      "calibrated_yaw_deg": 0,
+      "second_best_yaw_deg": 90,
+      "top1_top2_margin": 0.085,
+      "front_back_180_margin": 0.122,
+      "scores_by_yaw": {
+        "0": {
+          "score": 0.7107,
+          "sil_iou": 0.5999,
+          "rgb_sim": 0.8461
+        },
+        "90": {
+          "score": 0.6257,
+          "sil_iou": 0.4398,
+          "rgb_sim": 0.853
+        },
+        "180": {
+          "score": 0.5887,
+          "sil_iou": 0.3871,
+          "rgb_sim": 0.8351
+        },
+        "270": {
+          "score": 0.5687,
+          "sil_iou": 0.4932,
+          "rgb_sim": 0.6608
+        }
+      }
+    },
+    {
+      "pair_id": "ade_in_003140__2_shelf",
+      "photo_id": "ade_in_003140",
+      "label": "shelf",
+      "stored_canonical_yaw_deg": 0.0,
+      "calibrated_yaw_deg": 0,
+      "second_best_yaw_deg": 180,
+      "top1_top2_margin": 0.099,
+      "front_back_180_margin": 0.099,
+      "scores_by_yaw": {
+        "0": {
+          "score": 0.8387,
+          "sil_iou": 0.8134,
+          "rgb_sim": 0.8695
+        },
+        "90": {
+          "score": 0.6348,
+          "sil_iou": 0.408,
+          "rgb_sim": 0.9121
+        },
+        "180": {
+          "score": 0.7397,
+          "sil_iou": 0.7249,
+          "rgb_sim": 0.7578
+        },
+        "270": {
+          "score": 0.5604,
+          "sil_iou": 0.297,
+          "rgb_sim": 0.8824
+        }
+      }
+    },
+    {
+      "pair_id": "ade_in_004751__0_bed",
+      "photo_id": "ade_in_004751",
+      "label": "bed",
+      "stored_canonical_yaw_deg": 0.0,
+      "calibrated_yaw_deg": 90,
+      "second_best_yaw_deg": 0,
+      "top1_top2_margin": 0.0523,
+      "front_back_180_margin": 0.1135,
+      "scores_by_yaw": {
+        "0": {
+          "score": 0.6456,
+          "sil_iou": 0.5012,
+          "rgb_sim": 0.822
+        },
+        "90": {
+          "score": 0.6979,
+          "sil_iou": 0.5962,
+          "rgb_sim": 0.8222
+        },
+        "180": {
+          "score": 0.5854,
+          "sil_iou": 0.5604,
+          "rgb_sim": 0.616
+        },
+        "270": {
+          "score": 0.5844,
+          "sil_iou": 0.428,
+          "rgb_sim": 0.7754
+        }
+      }
+    },
+    {
+      "pair_id": "ade_in_004751__1_ottoman",
+      "photo_id": "ade_in_004751",
+      "label": "ottoman",
+      "stored_canonical_yaw_deg": 0.0,
+      "calibrated_yaw_deg": 0,
+      "second_best_yaw_deg": 180,
+      "top1_top2_margin": 0.0005,
+      "front_back_180_margin": 0.0005,
+      "scores_by_yaw": {
+        "0": {
+          "score": 0.8344,
+          "sil_iou": 0.8322,
+          "rgb_sim": 0.8371
+        },
+        "90": {
+          "score": 0.8094,
+          "sil_iou": 0.7804,
+          "rgb_sim": 0.8448
+        },
+        "180": {
+          "score": 0.8339,
+          "sil_iou": 0.8306,
+          "rgb_sim": 0.8379
+        },
+        "270": {
+          "score": 0.8024,
+          "sil_iou": 0.7797,
+          "rgb_sim": 0.8301
+        }
+      }
+    },
+    {
+      "pair_id": "ade_in_004751__2_sofa",
+      "photo_id": "ade_in_004751",
+      "label": "sofa",
+      "stored_canonical_yaw_deg": 0.0,
+      "calibrated_yaw_deg": 0,
+      "second_best_yaw_deg": 180,
+      "top1_top2_margin": 0.0298,
+      "front_back_180_margin": 0.0298,
+      "scores_by_yaw": {
+        "0": {
+          "score": 0.7274,
+          "sil_iou": 0.5892,
+          "rgb_sim": 0.8963
+        },
+        "90": {
+          "score": 0.6235,
+          "sil_iou": 0.4293,
+          "rgb_sim": 0.8608
+        },
+        "180": {
+          "score": 0.6976,
+          "sil_iou": 0.5368,
+          "rgb_sim": 0.8941
+        },
+        "270": {
+          "score": 0.6884,
+          "sil_iou": 0.5339,
+          "rgb_sim": 0.8771
+        }
+      }
+    },
+    {
+      "pair_id": "ade_in_005890__0_couch",
+      "photo_id": "ade_in_005890",
+      "label": "couch",
+      "stored_canonical_yaw_deg": 0.0,
+      "calibrated_yaw_deg": 180,
+      "second_best_yaw_deg": 0,
+      "top1_top2_margin": 0.0433,
+      "front_back_180_margin": 0.0433,
+      "scores_by_yaw": {
+        "0": {
+          "score": 0.7371,
+          "sil_iou": 0.6718,
+          "rgb_sim": 0.8169
+        },
+        "90": {
+          "score": 0.6912,
+          "sil_iou": 0.56,
+          "rgb_sim": 0.8515
+        },
+        "180": {
+          "score": 0.7804,
+          "sil_iou": 0.7642,
+          "rgb_sim": 0.8003
+        },
+        "270": {
+          "score": 0.6485,
+          "sil_iou": 0.4951,
+          "rgb_sim": 0.8359
+        }
+      }
+    },
+    {
+      "pair_id": "ade_in_005890__1_table",
+      "photo_id": "ade_in_005890",
+      "label": "table",
+      "stored_canonical_yaw_deg": 0.0,
+      "calibrated_yaw_deg": 0,
+      "second_best_yaw_deg": 180,
+      "top1_top2_margin": 0.0088,
+      "front_back_180_margin": 0.0088,
+      "scores_by_yaw": {
+        "0": {
+          "score": 0.8792,
+          "sil_iou": 0.8993,
+          "rgb_sim": 0.8546
+        },
+        "90": {
+          "score": 0.708,
+          "sil_iou": 0.6332,
+          "rgb_sim": 0.7994
+        },
+        "180": {
+          "score": 0.8704,
+          "sil_iou": 0.9052,
+          "rgb_sim": 0.8279
+        },
+        "270": {
+          "score": 0.8231,
+          "sil_iou": 0.811,
+          "rgb_sim": 0.8378
+        }
+      }
+    },
+    {
+      "pair_id": "ade_out_000029__0_lamp",
+      "photo_id": "ade_out_000029",
+      "label": "lamp",
+      "stored_canonical_yaw_deg": 0.0,
+      "calibrated_yaw_deg": 180,
+      "second_best_yaw_deg": 0,
+      "top1_top2_margin": 0.0053,
+      "front_back_180_margin": 0.0053,
+      "scores_by_yaw": {
+        "0": {
+          "score": 0.7812,
+          "sil_iou": 0.6715,
+          "rgb_sim": 0.9154
+        },
+        "90": {
+          "score": 0.5393,
+          "sil_iou": 0.2251,
+          "rgb_sim": 0.9234
+        },
+        "180": {
+          "score": 0.7865,
+          "sil_iou": 0.6899,
+          "rgb_sim": 0.9046
+        },
+        "270": {
+          "score": 0.5618,
+          "sil_iou": 0.2655,
+          "rgb_sim": 0.9239
+        }
+      }
+    },
+    {
+      "pair_id": "ade_out_007847__0_rock",
+      "photo_id": "ade_out_007847",
+      "label": "rock",
+      "stored_canonical_yaw_deg": 0.0,
+      "calibrated_yaw_deg": 0,
+      "second_best_yaw_deg": 90,
+      "top1_top2_margin": 0.0094,
+      "front_back_180_margin": 0.0418,
+      "scores_by_yaw": {
+        "0": {
+          "score": 0.4673,
+          "sil_iou": 0.2089,
+          "rgb_sim": 0.7832
+        },
+        "90": {
+          "score": 0.4579,
+          "sil_iou": 0.1545,
+          "rgb_sim": 0.8288
+        },
+        "180": {
+          "score": 0.4255,
+          "sil_iou": 0.2547,
+          "rgb_sim": 0.6342
+        },
+        "270": {
+          "score": 0.4296,
+          "sil_iou": 0.1486,
+          "rgb_sim": 0.7732
+        }
+      }
+    },
+    {
+      "pair_id": "ade_out_007847__1_rock",
+      "photo_id": "ade_out_007847",
+      "label": "rock",
+      "stored_canonical_yaw_deg": 0.0,
+      "calibrated_yaw_deg": 0,
+      "second_best_yaw_deg": 90,
+      "top1_top2_margin": 0.0744,
+      "front_back_180_margin": 0.3256,
+      "scores_by_yaw": {
+        "0": {
+          "score": 0.7754,
+          "sil_iou": 0.74,
+          "rgb_sim": 0.8188
+        },
+        "90": {
+          "score": 0.701,
+          "sil_iou": 0.6526,
+          "rgb_sim": 0.7603
+        },
+        "180": {
+          "score": 0.4498,
+          "sil_iou": 0.2363,
+          "rgb_sim": 0.7107
+        },
+        "270": {
+          "score": 0.384,
+          "sil_iou": 0.1145,
+          "rgb_sim": 0.7133
+        }
+      }
+    },
+    {
+      "pair_id": "ade_out_013155__0_hot_tub",
+      "photo_id": "ade_out_013155",
+      "label": "hot_tub",
+      "stored_canonical_yaw_deg": 0.0,
+      "calibrated_yaw_deg": 0,
+      "second_best_yaw_deg": 180,
+      "top1_top2_margin": 0.0059,
+      "front_back_180_margin": 0.0059,
+      "scores_by_yaw": {
+        "0": {
+          "score": 0.8291,
+          "sil_iou": 0.8318,
+          "rgb_sim": 0.8259
+        },
+        "90": {
+          "score": 0.8168,
+          "sil_iou": 0.8293,
+          "rgb_sim": 0.8015
+        },
+        "180": {
+          "score": 0.8232,
+          "sil_iou": 0.8297,
+          "rgb_sim": 0.8152
+        },
+        "270": {
+          "score": 0.811,
+          "sil_iou": 0.8294,
+          "rgb_sim": 0.7885
+        }
+      }
+    },
+    {
+      "pair_id": "ade_out_020282__0_tree",
+      "photo_id": "ade_out_020282",
+      "label": "tree",
+      "stored_canonical_yaw_deg": 0.0,
+      "calibrated_yaw_deg": 0,
+      "second_best_yaw_deg": 180,
+      "top1_top2_margin": 0.0232,
+      "front_back_180_margin": 0.0232,
+      "scores_by_yaw": {
+        "0": {
+          "score": 0.7346,
+          "sil_iou": 0.6477,
+          "rgb_sim": 0.8408
+        },
+        "90": {
+          "score": 0.6658,
+          "sil_iou": 0.5007,
+          "rgb_sim": 0.8675
+        },
+        "180": {
+          "score": 0.7114,
+          "sil_iou": 0.6056,
+          "rgb_sim": 0.8406
+        },
+        "270": {
+          "score": 0.6591,
+          "sil_iou": 0.4946,
+          "rgb_sim": 0.8601
+        }
+      }
+    },
+    {
+      "pair_id": "ade_out_020282__1_tree",
+      "photo_id": "ade_out_020282",
+      "label": "tree",
+      "stored_canonical_yaw_deg": 0.0,
+      "calibrated_yaw_deg": 0,
+      "second_best_yaw_deg": 270,
+      "top1_top2_margin": 0.1376,
+      "front_back_180_margin": 0.1426,
+      "scores_by_yaw": {
+        "0": {
+          "score": 0.8658,
+          "sil_iou": 0.8681,
+          "rgb_sim": 0.8629
+        },
+        "90": {
+          "score": 0.661,
+          "sil_iou": 0.5753,
+          "rgb_sim": 0.7658
+        },
+        "180": {
+          "score": 0.7232,
+          "sil_iou": 0.6443,
+          "rgb_sim": 0.8197
+        },
+        "270": {
+          "score": 0.7282,
+          "sil_iou": 0.6744,
+          "rgb_sim": 0.7939
+        }
+      }
+    },
+    {
+      "pair_id": "ade_out_020282__2_rock",
+      "photo_id": "ade_out_020282",
+      "label": "rock",
+      "stored_canonical_yaw_deg": 0.0,
+      "calibrated_yaw_deg": 0,
+      "second_best_yaw_deg": 270,
+      "top1_top2_margin": 0.0909,
+      "front_back_180_margin": 0.1311,
+      "scores_by_yaw": {
+        "0": {
+          "score": 0.7336,
+          "sil_iou": 0.7119,
+          "rgb_sim": 0.7602
+        },
+        "90": {
+          "score": 0.6181,
+          "sil_iou": 0.4946,
+          "rgb_sim": 0.7691
+        },
+        "180": {
+          "score": 0.6025,
+          "sil_iou": 0.5478,
+          "rgb_sim": 0.6693
+        },
+        "270": {
+          "score": 0.6427,
+          "sil_iou": 0.5092,
+          "rgb_sim": 0.806
+        }
+      }
+    },
+    {
+      "pair_id": "int_0000__0_chair",
+      "photo_id": "int_0000",
+      "label": "chair",
+      "stored_canonical_yaw_deg": 0.0,
+      "calibrated_yaw_deg": 180,
+      "second_best_yaw_deg": 0,
+      "top1_top2_margin": 0.0196,
+      "front_back_180_margin": 0.0196,
+      "scores_by_yaw": {
+        "0": {
+          "score": 0.8056,
+          "sil_iou": 0.7526,
+          "rgb_sim": 0.8702
+        },
+        "90": {
+          "score": 0.7847,
+          "sil_iou": 0.7113,
+          "rgb_sim": 0.8745
+        },
+        "180": {
+          "score": 0.8252,
+          "sil_iou": 0.7973,
+          "rgb_sim": 0.8593
+        },
+        "270": {
+          "score": 0.7993,
+          "sil_iou": 0.7382,
+          "rgb_sim": 0.8739
+        }
+      }
+    },
+    {
+      "pair_id": "int_0000__1_chair",
+      "photo_id": "int_0000",
+      "label": "chair",
+      "stored_canonical_yaw_deg": 0.0,
+      "calibrated_yaw_deg": 90,
+      "second_best_yaw_deg": 180,
+      "top1_top2_margin": 0.005,
+      "front_back_180_margin": 0.0289,
+      "scores_by_yaw": {
+        "0": {
+          "score": 0.5386,
+          "sil_iou": 0.2632,
+          "rgb_sim": 0.8751
+        },
+        "90": {
+          "score": 0.5518,
+          "sil_iou": 0.3005,
+          "rgb_sim": 0.859
+        },
+        "180": {
+          "score": 0.5468,
+          "sil_iou": 0.267,
+          "rgb_sim": 0.8886
+        },
+        "270": {
+          "score": 0.5229,
+          "sil_iou": 0.2237,
+          "rgb_sim": 0.8885
+        }
+      }
+    },
+    {
+      "pair_id": "int_0000__2_chair",
+      "photo_id": "int_0000",
+      "label": "chair",
+      "stored_canonical_yaw_deg": 0.0,
+      "calibrated_yaw_deg": 0,
+      "second_best_yaw_deg": 180,
+      "top1_top2_margin": 0.0351,
+      "front_back_180_margin": 0.0351,
+      "scores_by_yaw": {
+        "0": {
+          "score": 0.4292,
+          "sil_iou": 0.0299,
+          "rgb_sim": 0.9172
+        },
+        "90": {
+          "score": 0.0,
+          "sil_iou": 0.0,
+          "rgb_sim": 0.0
+        },
+        "180": {
+          "score": 0.3941,
+          "sil_iou": 0.0231,
+          "rgb_sim": 0.8475
+        },
+        "270": {
+          "score": 0.3819,
+          "sil_iou": 0.0094,
+          "rgb_sim": 0.8371
+        }
+      }
+    },
+    {
+      "pair_id": "int_0006__0_chair",
+      "photo_id": "int_0006",
+      "label": "chair",
+      "stored_canonical_yaw_deg": 0.0,
+      "calibrated_yaw_deg": 90,
+      "second_best_yaw_deg": 180,
+      "top1_top2_margin": 0.0151,
+      "front_back_180_margin": 0.0163,
+      "scores_by_yaw": {
+        "0": {
+          "score": 0.4374,
+          "sil_iou": 0.1004,
+          "rgb_sim": 0.8493
+        },
+        "90": {
+          "score": 0.5669,
+          "sil_iou": 0.3302,
+          "rgb_sim": 0.8562
+        },
+        "180": {
+          "score": 0.5518,
+          "sil_iou": 0.3181,
+          "rgb_sim": 0.8375
+        },
+        "270": {
+          "score": 0.5506,
+          "sil_iou": 0.3164,
+          "rgb_sim": 0.8369
+        }
+      }
+    }
+  ]
+}

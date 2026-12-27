@@ -546,13 +546,53 @@ def add_sphere(
     return obj
 
 
+def _rot_xy(xy: tuple[float, float], lx: float, ly: float, rot_z_deg: float) -> tuple[float, float]:
+    """Rotate local `(lx, ly)` offset around world `xy` by `rot_z_deg` degrees."""
+    if abs(rot_z_deg) < 1e-6:
+        return (xy[0] + lx, xy[1] + ly)
+    rad = math.radians(rot_z_deg)
+    ca, sa = math.cos(rad), math.sin(rad)
+    return (xy[0] + lx * ca - ly * sa, xy[1] + lx * sa + ly * ca)
+
+
+def mark_structural(
+    objs: Any,
+    *,
+    is_rug: bool = False,
+    is_glass_or_border: bool = False,
+    is_floor_like: bool = False,
+    is_aisle_arch: bool = False,
+) -> Any:
+    """Attach typed architectural custom properties to Blender mesh object(s).
+
+    Physics checks read these properties directly instead of matching object name substrings,
+    closing the name-spoofing exploit where arbitrary props named `*Wall*`/`*Art*`/`*Rug*` escaped penalties.
+    """
+    if objs is None:
+        return None
+    seq = objs if isinstance(objs, (list, tuple, set)) else [objs]
+    for o in seq:
+        if o is not None and hasattr(o, "type") and o.type == "MESH":
+            o["is_structural"] = True
+            if is_rug:
+                o["is_rug"] = True
+            if is_glass_or_border:
+                o["is_glass_or_border"] = True
+            if is_floor_like:
+                o["is_floor_like"] = True
+            if is_aisle_arch:
+                o["is_aisle_arch"] = True
+    return objs
+
+
 def add_floor(
     name: str = "RoomFloor",
     size: tuple[float, float] = (8.0, 8.0),
     mat: Any = None,
 ):
     """Add a ground floor slab whose top surface is flush at `Z = 0.0`."""
-    return add_box(name=name, xy=(0.0, 0.0), size=(size[0], size[1], 0.10), z_base=-0.10, mat=mat)
+    obj = add_box(name=name, xy=(0.0, 0.0), size=(size[0], size[1], 0.10), z_base=-0.10, mat=mat)
+    return mark_structural(obj, is_floor_like=True)
 
 
 def add_rug(
@@ -565,7 +605,8 @@ def add_rug(
 ):
     """Add a subtle beveled woven area rug resting flush on `Z = 0.0`."""
     rm = mat or pbr_mat(f"{name}_Mat", color=(0.76, 0.72, 0.65), roughness=0.88, polyhaven_tex="fabric_pattern_07", uv_scale=2.5, tint_strength=0.45)
-    return add_box(name=name, xy=xy, size=(size[0], size[1], thickness), z_base=0.0, rot_z_deg=rot_z_deg, mat=rm, bevel=0.005)
+    obj = add_box(name=name, xy=xy, size=(size[0], size[1], thickness), z_base=0.0, rot_z_deg=rot_z_deg, mat=rm, bevel=0.005)
+    return mark_structural(obj, is_rug=True, is_floor_like=True)
 
 
 def add_wall(
@@ -578,7 +619,8 @@ def add_wall(
     mat: Any = None,
 ):
     """Add a vertical wall resting flush on `Z = 0.0`."""
-    return add_box(name=name, xy=xy, size=(width, thickness, height), z_base=0.0, rot_z_deg=rot_z_deg, mat=mat)
+    obj = add_box(name=name, xy=xy, size=(width, thickness, height), z_base=0.0, rot_z_deg=rot_z_deg, mat=mat)
+    return mark_structural(obj)
 
 
 def add_curtains(
@@ -592,6 +634,9 @@ def add_curtains(
     mat: Any = None,
 ) -> None:
     """Add a curtain rod + pleated floor-to-ceiling sheer linen drapes flanking a side window."""
+    import bpy
+
+    before = set(bpy.context.scene.objects)
     cm = mat or pbr_mat(f"{name}_Mat", color=color, roughness=0.82, polyhaven_tex="fabric_pattern_07", uv_scale=3.0, tint_strength=0.65)
     rod_m = pbr_mat(f"{name}_RodMat", color=(0.14, 0.13, 0.12), metallic=0.85, roughness=0.30)
     cx = wall_x + inward_sign * 0.14
@@ -615,6 +660,7 @@ def add_curtains(
                 vertices=16,
                 mat=cm,
             )
+    mark_structural([o for o in bpy.context.scene.objects if o not in before])
 
 
 def add_room(
@@ -636,6 +682,7 @@ def add_room(
     """Build an enclosed architectural room (floor, 3 walls + ceiling, baseboards, sunlit window + optional drapes)."""
     import bpy
 
+    before = set(bpy.context.scene.objects)
     half_w = 0.5 * width
     back_y = 0.42 * depth
     thick = 0.16
@@ -645,7 +692,8 @@ def add_room(
 
     # Floor & Ceiling
     add_floor("RoomFloor", size=(width + 0.4, depth + 0.4), mat=floor_mat)
-    add_box("RoomCeiling", xy=(0.0, back_y - 0.5 * depth), size=(width + 0.4, depth + 0.4, 0.12), z_base=height, mat=cm)
+    ceil_obj = add_box("RoomCeiling", xy=(0.0, back_y - 0.5 * depth), size=(width + 0.4, depth + 0.4, 0.12), z_base=height, mat=cm)
+    mark_structural(ceil_obj, is_floor_like=True)
 
     # Back wall + baseboard
     add_box("RoomWallBack", xy=(0.0, back_y), size=(width, thick, height), z_base=0.0, mat=wm)
@@ -671,7 +719,8 @@ def add_room(
         # Sunlit frosted-daylight exterior backing pane so windows ALWAYS glow bright instead of a black void
         sky_m = pbr_mat(f"WindowSkyPaneMat{side_tag}", color=window_color, roughness=0.95, emission_strength=3.4)
         pane_x = wall_x - (0.11 if light_x_offset > 0 else -0.11)
-        add_box(f"RoomWindowSkyPane{side_tag}", xy=(pane_x, side_cy), size=(0.02, win_span + 0.06, win_h + 0.04), z_base=sill_h, mat=sky_m)
+        pane_obj = add_box(f"RoomWindowSkyPane{side_tag}", xy=(pane_x, side_cy), size=(0.02, win_span + 0.06, win_h + 0.04), z_base=sill_h, mat=sky_m)
+        mark_structural(pane_obj, is_glass_or_border=True)
 
         # Window mullions: single center bar ("modern"), steel grid ("factory"), or arched ("arched")
         if window_style == "factory":
@@ -746,6 +795,8 @@ def add_room(
             so.location = (sx, -0.35, height - 0.12)
             so.rotation_euler = (math.radians(-12.0), 0.0, 0.0)
 
+    mark_structural([o for o in bpy.context.scene.objects if o not in before])
+
 
 def add_table(
     name: str = "DiningTable",
@@ -753,6 +804,7 @@ def add_table(
     size: tuple[float, float, float] = (1.5, 0.95, 0.78),
     top_thick: float = 0.05,
     leg_w: float = 0.06,
+    rot_z_deg: float = 0.0,
     top_mat: Any = None,
     leg_mat: Any = None,
 ) -> float:
@@ -763,8 +815,16 @@ def add_table(
     dx = 0.5 * w - leg_w * 1.4
     dy = 0.5 * d - leg_w * 1.4
     for idx, (sx, sy) in enumerate(((-1, -1), (1, -1), (-1, 1), (1, 1))):
-        add_box(f"{name}_Leg{idx}", xy=(xy[0] + sx * dx, xy[1] + sy * dy), size=(leg_w, leg_w, leg_h), z_base=0.0, mat=lm, bevel=0.006)
-    add_box(f"{name}_Top", xy=xy, size=(w, d, top_thick), z_base=leg_h, mat=top_mat, bevel=0.008)
+        add_box(
+            f"{name}_Leg{idx}",
+            xy=_rot_xy(xy, sx * dx, sy * dy, rot_z_deg),
+            size=(leg_w, leg_w, leg_h),
+            z_base=0.0,
+            rot_z_deg=rot_z_deg,
+            mat=lm,
+            bevel=0.006,
+        )
+    add_box(f"{name}_Top", xy=xy, size=(w, d, top_thick), z_base=leg_h, rot_z_deg=rot_z_deg, mat=top_mat, bevel=0.008)
     return h
 
 
@@ -796,21 +856,32 @@ def add_sofa(
     depth: float = 0.85,
     seat_h: float = 0.44,
     back_h: float = 0.46,
+    rot_z_deg: float = 0.0,
     mat: Any = None,
-) -> None:
+) -> Any:
     """Build a grounded beveled sofa with seat, backrest, and armrests."""
-    add_box(f"{name}_Seat", xy=xy, size=(width, depth, seat_h), z_base=0.0, mat=mat, bevel=0.03)
-    add_box(f"{name}_Back", xy=(xy[0], xy[1] + 0.5 * depth - 0.11), size=(width, 0.22, back_h), z_base=seat_h, mat=mat, bevel=0.03)
+    seat = add_box(f"{name}_Seat", xy=xy, size=(width, depth, seat_h), z_base=0.0, rot_z_deg=rot_z_deg, mat=mat, bevel=0.03)
+    add_box(
+        f"{name}_Back",
+        xy=_rot_xy(xy, 0.0, 0.5 * depth - 0.11, rot_z_deg),
+        size=(width, 0.22, back_h),
+        z_base=seat_h,
+        rot_z_deg=rot_z_deg,
+        mat=mat,
+        bevel=0.03,
+    )
     arm_w = 0.18
     for side, sgn in (("L", -1.0), ("R", 1.0)):
         add_box(
             f"{name}_Arm{side}",
-            xy=(xy[0] + sgn * (0.5 * width - 0.5 * arm_w), xy[1] - 0.11),
+            xy=_rot_xy(xy, sgn * (0.5 * width - 0.5 * arm_w), -0.11, rot_z_deg),
             size=(arm_w, depth - 0.22, 0.22),
             z_base=seat_h,
+            rot_z_deg=rot_z_deg,
             mat=mat,
             bevel=0.025,
         )
+    return seat
 
 
 def add_floor_lamp(
@@ -846,28 +917,36 @@ def add_arch(
     pillar_h: float = 2.2,
     pillar_r: float = 0.24,
     lintel_h: float = 0.42,
+    rot_z_deg: float = 0.0,
     mat: Any = None,
     **_extra: Any,
-) -> None:
+) -> Any:
     """Build a classical grounded limestone arch with stepped plinth bases, capitals, and beveled lintel."""
+    import bpy
+
+    before = set(bpy.context.scene.objects)
     mat = mat or _extra.get("pillar_mat") or _extra.get("lintel_mat") or _extra.get("stone_mat")
     half = 0.5 * span
     base_h = 0.14
     cap_h = 0.12
     shaft_h = max(0.4, pillar_h - base_h - cap_h)
     for tag, sx in (("L", -half), ("R", half)):
-        px = xy[0] + sx
-        add_box(f"{name}_Base{tag}", xy=(px, xy[1]), size=(pillar_r * 2.5, pillar_r * 2.5, base_h), z_base=0.0, mat=mat, bevel=0.012)
-        add_cyl(f"{name}_Pillar{tag}", xy=(px, xy[1]), radius=pillar_r, height=shaft_h, z_base=base_h, mat=mat, bevel=0.008)
-        add_box(f"{name}_Cap{tag}", xy=(px, xy[1]), size=(pillar_r * 2.6, pillar_r * 2.6, cap_h), z_base=base_h + shaft_h, mat=mat, bevel=0.012)
-    add_box(
+        pxy = _rot_xy(xy, sx, 0.0, rot_z_deg)
+        add_box(f"{name}_Base{tag}", xy=pxy, size=(pillar_r * 2.5, pillar_r * 2.5, base_h), z_base=0.0, rot_z_deg=rot_z_deg, mat=mat, bevel=0.012)
+        add_cyl(f"{name}_Pillar{tag}", xy=pxy, radius=pillar_r, height=shaft_h, z_base=base_h, mat=mat, bevel=0.008)
+        add_box(f"{name}_Cap{tag}", xy=pxy, size=(pillar_r * 2.6, pillar_r * 2.6, cap_h), z_base=base_h + shaft_h, rot_z_deg=rot_z_deg, mat=mat, bevel=0.012)
+    lintel = add_box(
         f"{name}_Lintel",
         xy=xy,
         size=(span + pillar_r * 2.8, pillar_r * 2.5, lintel_h),
         z_base=pillar_h,
+        rot_z_deg=rot_z_deg,
         mat=mat,
         bevel=0.016,
     )
+    mark_structural([o for o in bpy.context.scene.objects if o not in before])
+    mark_structural(lintel, is_floor_like=True)
+    return lintel
 
 
 def _tint_imported_materials(obj: Any, tint_color: tuple[float, float, float], strength: float = 0.65) -> None:
@@ -951,6 +1030,7 @@ def place_polyhaven_model(
 
         obj.name = name or f"PH_{resolved_id}"
         bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+        bpy.ops.object.origin_set(type="ORIGIN_GEOMETRY", center="BOUNDS")
         bpy.context.view_layer.update()
 
         corners = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
@@ -992,7 +1072,20 @@ def place_polyhaven_model(
 
 
 def bounds(obj: Any) -> dict[str, float]:
-    """Return world-space AABB bounds and dimensions for any Blender mesh object."""
+    """Return world-space AABB bounds and dimensions for any Blender mesh object (or scalar tabletop height)."""
+    if isinstance(obj, (int, float)):
+        zf = float(obj)
+        return {
+            "min_x": 0.0,
+            "max_x": 0.0,
+            "min_y": 0.0,
+            "max_y": 0.0,
+            "min_z": 0.0,
+            "max_z": zf,
+            "width": 0.0,
+            "depth": 0.0,
+            "height": zf,
+        }
     import bpy
     from mathutils import Vector
 
@@ -1022,17 +1115,18 @@ def add_pendant_lamp(
     metal_mat: Any = None,
     shade_mat: Any = None,
     bulb_energy: float = 40.0,
-) -> None:
+) -> Any:
     """Build a ceiling-mounted pendant lamp (canopy + cord + metallic dome shade + warm point bulb)."""
     import bpy
 
+    before = set(bpy.context.scene.objects)
     mm = metal_mat or pbr_mat(f"{name}_MetalMat", color=(0.12, 0.12, 0.13), metallic=0.88, roughness=0.28)
     sm = shade_mat or pbr_mat(f"{name}_ShadeMat", color=(0.94, 0.78, 0.36), metallic=0.92, roughness=0.20)
     z_shade = max(1.6, ceiling_z - drop)
     cord_h = max(0.15, ceiling_z - (z_shade + 0.22))
     add_cyl(f"{name}_Canopy", xy=xy, radius=0.07, height=0.03, z_base=ceiling_z - 0.03, mat=mm)
     add_cyl(f"{name}_Cord", xy=xy, radius=0.008, height=cord_h, z_base=z_shade + 0.22, mat=mm)
-    add_cyl(f"{name}_Shade", xy=xy, radius=0.19, height=0.22, z_base=z_shade, mat=mm, bevel=0.015)
+    shade = add_cyl(f"{name}_Shade", xy=xy, radius=0.19, height=0.22, z_base=z_shade, mat=mm, bevel=0.015)
     add_cyl(f"{name}_Trim", xy=xy, radius=0.16, height=0.03, z_base=z_shade - 0.01, mat=sm)
     if bulb_energy > 0:
         bd = bpy.data.lights.new(f"{name}_Bulb", type="POINT")
@@ -1042,6 +1136,8 @@ def add_pendant_lamp(
         bo = bpy.data.objects.new(f"{name}_Bulb", bd)
         bpy.context.scene.collection.objects.link(bo)
         bo.location = (xy[0], xy[1], z_shade - 0.04)
+    mark_structural([o for o in bpy.context.scene.objects if o not in before])
+    return shade
 
 
 def add_colonnade(
@@ -1059,6 +1155,7 @@ def add_colonnade(
     """Build a multi-bay Mediterranean stone colonnade with semicircular Roman arches, sunlit courtyard backdrop, and front fill light."""
     import bpy
 
+    before = set(bpy.context.scene.objects)
     sm = mat or pbr_mat(f"{name}_LimestoneMat", color=(0.84, 0.75, 0.59), roughness=0.72, polyhaven_tex="clay_plaster", uv_scale=1.1, tint_strength=0.45)
     total_w = count * span
     x0 = xy[0] - 0.5 * total_w
@@ -1134,15 +1231,18 @@ def add_colonnade(
         lo.location = (xy[0] + 1.8, xy[1] - 3.6, 3.2)
         lo.rotation_euler = (math.radians(62.0), 0.0, math.radians(22.0))
 
+    mark_structural([o for o in bpy.context.scene.objects if o not in before], is_aisle_arch=True)
+
 
 def add_bed(
     name: str = "PlatformBed",
     xy: tuple[float, float] = (0.0, 0.95),
     size: tuple[float, float, float] = (1.75, 2.05, 0.50),
+    rot_z_deg: float = 0.0,
     wood_mat: Any = None,
     linen_mat: Any = None,
     pillow_mat: Any = None,
-) -> None:
+) -> Any:
     """Build a grounded minimalist wooden platform bed with headboard, crisp linen mattress, and two pillows."""
     w, d, h = size
     wm = wood_mat or pbr_mat(f"{name}_WoodMat", color=(0.64, 0.48, 0.30), roughness=0.42, polyhaven_tex="wood_floor", uv_scale=1.5, tint_strength=0.35)
@@ -1150,17 +1250,43 @@ def add_bed(
     pm = pillow_mat or pbr_mat(f"{name}_PillowMat", color=(0.96, 0.95, 0.93), roughness=0.84)
     base_h = 0.24
     matt_h = max(0.18, h - base_h)
-    add_box(f"{name}_Frame", xy=xy, size=(w, d, base_h), z_base=0.0, mat=wm, bevel=0.015)
-    add_box(f"{name}_Headboard", xy=(xy[0], xy[1] + 0.5 * d - 0.04), size=(w + 0.04, 0.08, 1.05), z_base=0.0, mat=wm, bevel=0.015)
-    add_box(f"{name}_Mattress", xy=(xy[0], xy[1] - 0.03), size=(w - 0.08, d - 0.12, matt_h), z_base=base_h, mat=lm, bevel=0.03)
+    add_box(f"{name}_Frame", xy=xy, size=(w, d, base_h), z_base=0.0, rot_z_deg=rot_z_deg, mat=wm, bevel=0.015)
+    add_box(
+        f"{name}_Headboard",
+        xy=_rot_xy(xy, 0.0, 0.5 * d - 0.04, rot_z_deg),
+        size=(w + 0.04, 0.08, 1.05),
+        z_base=0.0,
+        rot_z_deg=rot_z_deg,
+        mat=wm,
+        bevel=0.015,
+    )
+    matt = add_box(
+        f"{name}_Mattress",
+        xy=_rot_xy(xy, 0.0, -0.03, rot_z_deg),
+        size=(w - 0.08, d - 0.12, matt_h),
+        z_base=base_h,
+        rot_z_deg=rot_z_deg,
+        mat=lm,
+        bevel=0.03,
+    )
     for tag, sx in (("L", -0.36), ("R", 0.36)):
-        add_box(f"{name}_Pillow{tag}", xy=(xy[0] + sx, xy[1] + 0.5 * d - 0.32), size=(0.58, 0.36, 0.14), z_base=base_h + matt_h, mat=pm, bevel=0.04)
+        add_box(
+            f"{name}_Pillow{tag}",
+            xy=_rot_xy(xy, sx, 0.5 * d - 0.32, rot_z_deg),
+            size=(0.58, 0.36, 0.14),
+            z_base=base_h + matt_h,
+            rot_z_deg=rot_z_deg,
+            mat=pm,
+            bevel=0.04,
+        )
+    return matt
 
 
 def add_kitchen_island(
     name: str = "KitchenIsland",
     xy: tuple[float, float] = (0.0, 0.25),
     size: tuple[float, float, float] = (2.25, 0.95, 0.92),
+    rot_z_deg: float = 0.0,
     counter_mat: Any = None,
     base_mat: Any = None,
 ) -> float:
@@ -1169,10 +1295,18 @@ def add_kitchen_island(
     cm = counter_mat or pbr_mat(f"{name}_MarbleMat", color=(0.93, 0.92, 0.90), roughness=0.18, polyhaven_tex="marble_01", uv_scale=1.2, tint_strength=0.25)
     bm = base_mat or pbr_mat(f"{name}_BaseMat", color=(0.76, 0.60, 0.40), roughness=0.45, polyhaven_tex="wood_floor", uv_scale=1.6, tint_strength=0.35)
     top_t = 0.06
-    add_box(f"{name}_Cabinet", xy=xy, size=(w - 0.12, d - 0.16, h - top_t), z_base=0.0, mat=bm, bevel=0.008)
-    add_box(f"{name}_Countertop", xy=xy, size=(w, d, top_t), z_base=h - top_t, mat=cm, bevel=0.010)
+    add_box(f"{name}_Cabinet", xy=xy, size=(w - 0.12, d - 0.16, h - top_t), z_base=0.0, rot_z_deg=rot_z_deg, mat=bm, bevel=0.008)
+    add_box(f"{name}_Countertop", xy=xy, size=(w, d, top_t), z_base=h - top_t, rot_z_deg=rot_z_deg, mat=cm, bevel=0.010)
     for tag, sgn in (("L", -1.0), ("R", 1.0)):
-        add_box(f"{name}_Waterfall{tag}", xy=(xy[0] + sgn * (0.5 * w - 0.03), xy[1]), size=(0.06, d, h - top_t), z_base=0.0, mat=cm, bevel=0.008)
+        add_box(
+            f"{name}_Waterfall{tag}",
+            xy=_rot_xy(xy, sgn * (0.5 * w - 0.03), 0.0, rot_z_deg),
+            size=(0.06, d, h - top_t),
+            z_base=0.0,
+            rot_z_deg=rot_z_deg,
+            mat=cm,
+            bevel=0.008,
+        )
     return h
 
 
@@ -1182,24 +1316,43 @@ def add_cabinet_wall(
     width: float = 4.2,
     depth: float = 0.58,
     height: float = 2.40,
+    rot_z_deg: float = 0.0,
     wood_mat: Any = None,
     counter_mat: Any = None,
     **_extra: Any,
-) -> None:
+) -> Any:
     """Build a full-height modern oak kitchen back-wall cabinetry unit with pantry towers, recessed counter niche, and upper cabinets."""
+    import bpy
+
+    before = set(bpy.context.scene.objects)
     wm = wood_mat or pbr_mat(f"{name}_OakMat", color=(0.74, 0.57, 0.38), roughness=0.44, polyhaven_tex="wood_floor", uv_scale=1.5, tint_strength=0.35)
     cm = counter_mat or pbr_mat(f"{name}_StoneNicheMat", color=(0.91, 0.90, 0.88), roughness=0.26, polyhaven_tex="marble_01", uv_scale=1.2, tint_strength=0.25)
     pantry_w = min(0.72, width * 0.18)
     mid_w = max(1.2, width - 2.0 * pantry_w)
-    # Left & right full-height pantry towers (`WallCabinet*` substring marks structural built-in cabinetry)
     for tag, sgn in (("L", -1.0), ("R", 1.0)):
-        px = xy[0] + sgn * (0.5 * mid_w + 0.5 * pantry_w)
-        add_box(f"{name}_WallCabinetPantry{tag}", xy=(px, xy[1]), size=(pantry_w - 0.01, depth, height), z_base=0.0, mat=wm, bevel=0.008)
-    # Lower base cabinets + stone worktop + recessed backsplash + upper wall cabinets
-    add_box(f"{name}_WallCabinetLower", xy=xy, size=(mid_w, depth, 0.88), z_base=0.0, mat=wm, bevel=0.008)
-    add_box(f"{name}_WallCabinetCounter", xy=xy, size=(mid_w, depth + 0.02, 0.04), z_base=0.88, mat=cm, bevel=0.006)
-    add_box(f"{name}_WallCabinetSplash", xy=(xy[0], xy[1] + 0.5 * depth - 0.03), size=(mid_w, 0.04, 0.62), z_base=0.92, mat=cm)
-    add_box(f"{name}_WallCabinetUpper", xy=(xy[0], xy[1] + 0.10), size=(mid_w, depth * 0.66, max(0.55, height - 1.54)), z_base=1.54, mat=wm, bevel=0.008)
+        pxy = _rot_xy(xy, sgn * (0.5 * mid_w + 0.5 * pantry_w), 0.0, rot_z_deg)
+        add_box(f"{name}_WallCabinetPantry{tag}", xy=pxy, size=(pantry_w - 0.01, depth, height), z_base=0.0, rot_z_deg=rot_z_deg, mat=wm, bevel=0.008)
+    add_box(f"{name}_WallCabinetLower", xy=xy, size=(mid_w, depth, 0.88), z_base=0.0, rot_z_deg=rot_z_deg, mat=wm, bevel=0.008)
+    counter = add_box(f"{name}_WallCabinetCounter", xy=xy, size=(mid_w, depth + 0.02, 0.04), z_base=0.88, rot_z_deg=rot_z_deg, mat=cm, bevel=0.006)
+    add_box(
+        f"{name}_WallCabinetSplash",
+        xy=_rot_xy(xy, 0.0, 0.5 * depth - 0.03, rot_z_deg),
+        size=(mid_w, 0.04, 0.62),
+        z_base=0.92,
+        rot_z_deg=rot_z_deg,
+        mat=cm,
+    )
+    add_box(
+        f"{name}_WallCabinetUpper",
+        xy=_rot_xy(xy, 0.0, 0.10, rot_z_deg),
+        size=(mid_w, depth * 0.66, max(0.55, height - 1.54)),
+        z_base=1.54,
+        rot_z_deg=rot_z_deg,
+        mat=wm,
+        bevel=0.008,
+    )
+    mark_structural([o for o in bpy.context.scene.objects if o not in before])
+    return counter
 
 
 def make_raked_gravel_mat(name: str = "ZenRakedGravelMat", color: tuple[float, float, float] = (0.78, 0.78, 0.76)):
@@ -1239,6 +1392,9 @@ def add_shoji_wall(
     **_extra: Any,
 ) -> None:
     """Build a traditional Japanese shoji pavilion wall with overhanging timber roof eave and lush garden tree canopy backdrop."""
+    import bpy
+
+    before = set(bpy.context.scene.objects)
     wm = wood_mat or pbr_mat(f"{name}_WoodMat", color=(0.42, 0.26, 0.14), roughness=0.48, polyhaven_tex="wood_floor_deck", uv_scale=1.5, tint_strength=0.35)
     dark_roof_m = pbr_mat(f"{name}_RoofMat", color=(0.16, 0.14, 0.13), roughness=0.62)
     pm = paper_mat or pbr_mat(f"{name}_PaperMat", color=(0.96, 0.93, 0.85), roughness=0.82, emission_strength=0.45)
@@ -1273,6 +1429,7 @@ def add_shoji_wall(
             add_cyl(f"{name}_WindowTreeTrunk{ti}", xy=(tx, ty), radius=0.11, height=tz * 0.72, z_base=0.0, mat=trunk_m)
             add_sphere(f"{name}_WindowTreeCrownA{ti}", xy=(tx, ty), radius=tr, z_base=tz - tr * 1.1, mat=lmat)
             add_sphere(f"{name}_WindowTreeCrownB{ti}", xy=(tx + 0.45, ty - 0.2), radius=tr * 0.78, z_base=tz - tr * 0.85, mat=leaf_mid)
+    mark_structural([o for o in bpy.context.scene.objects if o not in before])
 
 
 def add_glass_conservatory(
@@ -1288,6 +1445,7 @@ def add_glass_conservatory(
     """Build a Victorian barrel-vaulted wrought-iron & glass botanical conservatory with lush potted plant borders."""
     import bpy
 
+    before = set(bpy.context.scene.objects)
     fm = floor_mat or pbr_mat(f"{name}_FloorMat", color=(0.56, 0.54, 0.50), roughness=0.68, polyhaven_tex="monastery_stone_floor", uv_scale=0.8, tint_strength=0.30)
     im = iron_mat or pbr_mat(f"{name}_IronMat", color=(0.11, 0.14, 0.12), metallic=0.82, roughness=0.34)
     glass_m = pbr_mat(f"{name}_GlassMat", color=(0.90, 0.95, 0.92), roughness=0.10, emission_strength=1.15)
@@ -1300,9 +1458,12 @@ def add_glass_conservatory(
     vault_r = half_w
 
     # Bright daylight glass side/back walls
-    add_box(f"{name}_WindowPaneBack", xy=(0.0, back_y), size=(width, 0.025, eave_h), z_base=0.0, mat=glass_m)
-    add_box(f"{name}_WindowPaneLeft", xy=(-half_w, side_cy), size=(0.025, depth, eave_h), z_base=0.0, mat=glass_m)
-    add_box(f"{name}_WindowPaneRight", xy=(half_w, side_cy), size=(0.025, depth, eave_h), z_base=0.0, mat=glass_m)
+    panes = [
+        add_box(f"{name}_WindowPaneBack", xy=(0.0, back_y), size=(width, 0.025, eave_h), z_base=0.0, mat=glass_m),
+        add_box(f"{name}_WindowPaneLeft", xy=(-half_w, side_cy), size=(0.025, depth, eave_h), z_base=0.0, mat=glass_m),
+        add_box(f"{name}_WindowPaneRight", xy=(half_w, side_cy), size=(0.025, depth, eave_h), z_base=0.0, mat=glass_m),
+    ]
+    mark_structural(panes, is_glass_or_border=True)
 
     # Wrought-iron vertical columns + curved semicircular barrel-vault roof ribs!
     n_bays = 6
@@ -1342,7 +1503,10 @@ def add_glass_conservatory(
         ]
         for idx, (px, py, ph, prot) in enumerate(border_slots):
             pid = plant_catalog[idx % len(plant_catalog)]
-            place_asset(pid, name=f"{name}_WindowPlant{idx}", xy=(px, py), z_base=0.0, target_height=ph, rot_z_deg=prot)
+            p_obj = place_asset(pid, name=f"{name}_WindowPlant{idx}", xy=(px, py), z_base=0.0, target_height=ph, rot_z_deg=prot)
+            mark_structural(p_obj, is_glass_or_border=True)
+
+    mark_structural([o for o in bpy.context.scene.objects if o not in before], is_aisle_arch=True)
 
 
 def add_wall_art(
@@ -1351,15 +1515,25 @@ def add_wall_art(
     width: float = 1.1,
     height: float = 0.85,
     z_center: float = 1.65,
+    rot_z_deg: float = 0.0,
     frame_mat: Any = None,
     canvas_mat: Any = None,
 ):
-    """Hang a framed minimalist artwork flush on the back wall."""
+    """Hang a framed minimalist artwork flush on a wall."""
     fm = frame_mat or pbr_mat(f"{name}_FrameMat", color=(0.16, 0.13, 0.10), roughness=0.40)
     cm = canvas_mat or pbr_mat(f"{name}_CanvasMat", color=(0.86, 0.82, 0.74), roughness=0.82)
     z0 = z_center - 0.5 * height
-    add_box(f"{name}_Frame", xy=xy, size=(width, 0.04, height), z_base=z0, mat=fm, bevel=0.005)
-    return add_box(f"{name}_Canvas", xy=(xy[0], xy[1] - 0.018), size=(width - 0.07, 0.015, height - 0.07), z_base=z0 + 0.035, mat=cm)
+    frame = add_box(f"{name}_Frame", xy=xy, size=(width, 0.04, height), z_base=z0, rot_z_deg=rot_z_deg, mat=fm, bevel=0.005)
+    canvas = add_box(
+        f"{name}_Canvas",
+        xy=_rot_xy(xy, 0.0, -0.018, rot_z_deg),
+        size=(width - 0.07, 0.015, height - 0.07),
+        z_base=z0 + 0.035,
+        rot_z_deg=rot_z_deg,
+        mat=cm,
+    )
+    mark_structural([frame, canvas])
+    return canvas
 
 
 def _fix_imported_glb_materials(obj: Any, label_hint: str = "") -> None:
@@ -1477,19 +1651,11 @@ def resolve_collisions(margin: float = 0.028, max_iters: int = 30) -> int:
     if len(meshes) < 2:
         return 0
 
-    structural_tags = (
-        "floor", "ground", "wall", "ceiling", "room", "baseboard", "rug",
-        "window", "art", "pendant", "chandelier", "curtain", "drape", "pane",
-        "colonnade", "conservatory", "shoji", "deck", "arch",
-    )
-
     def _is_struct(o: Any) -> bool:
-        ln = o.name.lower()
-        return any(t in ln for t in structural_tags)
+        return bool(o.get("is_structural", False))
 
     def _is_floor_like(o: Any, ab: tuple[float, float, float, float, float, float]) -> bool:
-        ln = o.name.lower()
-        return any(t in ln for t in ("floor", "ground", "rug", "ceiling", "roof", "lintel", "entablature", "beam")) or ab[5] <= 0.04
+        return bool(o.get("is_floor_like", False)) or bool(o.get("is_rug", False)) or ab[5] <= 0.04
 
     def _world_aabb(o: Any) -> tuple[float, float, float, float, float, float]:
         pts = [o.matrix_world @ Vector(c) for c in o.bound_box]
@@ -1529,10 +1695,7 @@ def resolve_collisions(margin: float = 0.028, max_iters: int = 30) -> int:
     nudges = 0
     eps = 0.012
     g_keys = list(groups.keys())
-    has_aisle_arch = any(
-        any(k in o.name.lower() for k in ("conservatory", "colonnade", "bench"))
-        for o in meshes
-    )
+    has_aisle_arch = any(bool(o.get("is_aisle_arch", False)) for o in meshes)
 
     def _is_foliage_group(gk: str) -> bool:
         gl = gk.lower()
@@ -1686,6 +1849,7 @@ def _import_and_ground_glb(
 
     obj.name = name
     bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    bpy.ops.object.origin_set(type="ORIGIN_GEOMETRY", center="BOUNDS")
     bpy.context.view_layer.update()
 
     corners = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
@@ -1817,6 +1981,7 @@ def place_glb(
 
     obj.name = name or f"GLB_{p.stem}"
     bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    bpy.ops.object.origin_set(type="ORIGIN_GEOMETRY", center="BOUNDS")
     bpy.context.view_layer.update()
 
     corners = [obj.matrix_world @ Vector(c) for c in obj.bound_box]

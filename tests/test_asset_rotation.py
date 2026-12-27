@@ -83,15 +83,15 @@ for yaw in (0, 90, 180, 270):
 
 
 def _write_chair(path: Path) -> None:
-    """Chair with one arm and distinct part colors, so all four cardinal yaws look different."""
+    """Off-center chair with one arm and distinct part colors, so all four cardinal yaws look different."""
     import trimesh
     from trimesh.visual.material import PBRMaterial
 
     scene = trimesh.Scene()  # glTF is Y-up; -Z here becomes +Y in Blender
     for extents, center, color in (
-        ((0.50, 0.45, 0.50), (0.0, 0.225, 0.0), (40, 90, 160, 255)),
-        ((0.50, 0.50, 0.08), (0.0, 0.70, -0.21), (170, 60, 40, 255)),
-        ((0.08, 0.25, 0.50), (0.21, 0.57, 0.0), (60, 150, 70, 255)),
+        ((0.50, 0.45, 0.50), (1.35, 0.225, -0.80), (40, 90, 160, 255)),
+        ((0.50, 0.50, 0.08), (1.35, 0.70, -1.01), (170, 60, 40, 255)),
+        ((0.08, 0.25, 0.50), (1.56, 0.57, -0.80), (60, 150, 70, 255)),
     ):
         box = trimesh.creation.box(extents)
         box.apply_translation(center)
@@ -131,6 +131,98 @@ class AssetRotationTest(unittest.TestCase):
                     if float(want) % 90 == 0:
                         self.assertAlmostEqual(got["center"][0], 1.0, places=3)
                         self.assertAlmostEqual(got["center"][1], 2.0, places=3)
+                    else:
+                        # Non-90 rotations must spin around centered bounds pivot without orbiting (0,0,0).
+                        self.assertAlmostEqual(got["center"][0], 1.0, delta=0.05)
+                        self.assertAlmostEqual(got["center"][1], 2.0, delta=0.05)
+
+    def test_post_placement_rotation_uses_centered_pivot(self) -> None:
+        code = PRELUDE + """
+obj = sl.place_glb(glb, name="PivotChair", xy=(1.5, -2.2), target_height=1.0, rot_z_deg=0.0)
+sl._set_yaw_deg(obj, 53.0)
+b = sl.bounds(obj)
+cx = 0.5 * (b["min_x"] + b["max_x"])
+cy = 0.5 * (b["min_y"] + b["max_y"])
+(work / "pivot.json").write_text(json.dumps({"cx": cx, "cy": cy, "min_z": b["min_z"]}))
+"""
+        self._blender(code)
+        piv = json.loads((self.work / "pivot.json").read_text())
+        self.assertAlmostEqual(piv["cx"], 1.5, delta=0.05)
+        self.assertAlmostEqual(piv["cy"], -2.2, delta=0.05)
+        self.assertAlmostEqual(piv["min_z"], 0.0, places=3)
+
+    def test_declarative_scene_graph_passes_primitive_rotations(self) -> None:
+        from blender_env.scene_graph_tools import DeclarativeSceneGraph
+
+        sg = DeclarativeSceneGraph()
+        sg.auto_resolve_collisions = False
+        kinds_specs = [
+            ("TestBox", "box", [1.6, 0.4], 0.8, (-3.0, -2.0)),
+            ("TestRug", "rug", [2.4, 0.8], 0.02, (3.0, -2.0)),
+            ("TestBed", "bed", [1.75, 2.05], 0.50, (-3.0, 2.0)),
+            ("TestIsland", "kitchen_island", [2.25, 0.95], 0.92, (3.0, 2.0)),
+            ("TestArch", "arch", [2.2, 0.5], 2.2, (0.0, -3.0)),
+            ("TestCab", "cabinet_wall", [3.6, 0.58], 2.38, (0.0, 2.2)),
+            ("TestArt", "wall_art", [1.4, 0.05], 0.85, (0.0, 0.0)),
+        ]
+        for nm, kind, sz, th, xy in kinds_specs:
+            sg.apply_upsert_object(
+                {
+                    "name": nm,
+                    "kind": kind,
+                    "xy": list(xy),
+                    "size": sz,
+                    "target_height_m": th,
+                    "rot_z_deg": 90.0,
+                }
+            )
+        compiled_90 = sg.compile_to_python()
+        for nm, *_ in kinds_specs:
+            self.assertIn("rot_z_deg=90.0", compiled_90)
+
+        # Also compile yaw=0 and verify world AABB width/depth swap under 90-deg yaw in Blender!
+        sg0 = DeclarativeSceneGraph()
+        sg0.auto_resolve_collisions = False
+        for nm, kind, sz, th, xy in kinds_specs:
+            sg0.apply_upsert_object(
+                {
+                    "name": nm,
+                    "kind": kind,
+                    "xy": list(xy),
+                    "size": sz,
+                    "target_height_m": th,
+                    "rot_z_deg": 0.0,
+                }
+            )
+        (self.work / "s0.py").write_text(sg0.compile_to_python(), encoding="utf-8")
+        (self.work / "s90.py").write_text(compiled_90, encoding="utf-8")
+
+        probe = PRELUDE + """
+def run_and_measure(script_path):
+    for o in list(bpy.data.objects):
+        bpy.data.objects.remove(o, do_unlink=True)
+    ns = {}
+    exec(Path(script_path).read_text(encoding="utf-8"), ns)
+    bpy.context.view_layer.update()
+    res = {}
+    for prefix in ("TestBox", "TestRug", "TestBed", "TestIsland", "TestArch", "TestCab", "TestArt"):
+        parts = [o for o in bpy.context.scene.objects if o.type == "MESH" and (o.name == prefix or o.name.startswith(prefix + "_"))]
+        bs = [sl.bounds(o) for o in parts]
+        res[prefix] = {
+            "w": max(b["max_x"] for b in bs) - min(b["min_x"] for b in bs),
+            "d": max(b["max_y"] for b in bs) - min(b["min_y"] for b in bs),
+        }
+    return res
+
+out = {"0": run_and_measure(work / "s0.py"), "90": run_and_measure(work / "s90.py")}
+(work / "prim_rot.json").write_text(json.dumps(out))
+"""
+        self._blender(probe)
+        pr = json.loads((self.work / "prim_rot.json").read_text())
+        for prefix in ("TestBox", "TestRug", "TestBed", "TestIsland", "TestArch", "TestCab", "TestArt"):
+            with self.subTest(kind=prefix):
+                self.assertAlmostEqual(pr["0"][prefix]["w"], pr["90"][prefix]["d"], delta=0.05)
+                self.assertAlmostEqual(pr["0"][prefix]["d"], pr["90"][prefix]["w"], delta=0.05)
 
     def test_calibration_recovers_known_yaws(self) -> None:
         from run_hunyuan_scene_eval import calibrate_glb_yaws_with_blender

@@ -1,7 +1,13 @@
 .venv/
 __pycache__/
 *.py[cod]
-outputs/
+outputs/*
+!outputs/s0_audit/
+outputs/s0_audit/*
+!outputs/s0_audit/s3_cache_audit.json
+!outputs/s0_audit/s3_cached_photo_ids.json
+!outputs/s0_audit/s3_real_yaw_spotcheck.json
+!outputs/s0_audit/reward_ceiling.json
 *.egg-info/
 .DS_Store
 unsloth_compiled_cache/

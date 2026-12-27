@@ -612,14 +612,14 @@ class DeclarativeSceneGraph:
         elif kind == "zen_patio":
             lines.append(f'm_gravel = sl.make_raked_gravel_mat("ZenGravelMat", color={tuple(e["floor_rgb"])})')
             lines.append(f'sl.add_floor("PatioGround", size=({max(24.0, w * 3.0)}, {max(24.0, d * 3.0)}), mat=m_gravel)')
-            lines.append(f'sl.add_box("WoodenDeck", xy=(-1.85, -0.15), size=(1.85, {round(d * 0.88, 2)}, 0.22), z_base=0.0, mat=sl.pbr_mat("DeckWood", color=(0.48, 0.31, 0.18), roughness=0.48, polyhaven_tex="wood_floor_deck"))')
+            lines.append(f'sl.mark_structural(sl.add_box("WoodenDeck", xy=(-1.85, -0.15), size=(1.85, {round(d * 0.88, 2)}, 0.22), z_base=0.0, mat=sl.pbr_mat("DeckWood", color=(0.48, 0.31, 0.18), roughness=0.48, polyhaven_tex="wood_floor_deck")), is_floor_like=True)')
             lines.append(f'sl.add_shoji_wall(name="ShojiWall", xy=(0.0, {round(d * 0.40, 2)}), width={round(w * 0.92, 2)}, height=2.55)')
         elif kind == "colonnade":
             lines.append(f'sl.add_floor("CourtyardFloor", size=({max(28.0, w * 3.2)}, {max(28.0, d * 3.2)}), mat=m_floor)')
             lines.append(f'sl.add_colonnade(name="StoneColonnade", xy=(0.0, 1.05), count=3, span=1.90, pillar_h=2.20, mat=m_wall)')
         elif kind == "outdoor":
             lines.append(f'sl.add_floor("OutdoorGround", size=({max(32.0, w * 3.5)}, {max(32.0, d * 3.5)}), mat=m_floor)')
-            lines.append(f'sl.add_box("BackdropWall", xy=(0.0, {round(d * 0.65, 2)}), size=({max(24.0, w * 2.6)}, 0.35, 1.25), z_base=0.0, mat=m_wall, bevel=0.02)')
+            lines.append(f'sl.mark_structural(sl.add_box("BackdropWall", xy=(0.0, {round(d * 0.65, 2)}), size=({max(24.0, w * 2.6)}, 0.35, 1.25), z_base=0.0, mat=m_wall, bevel=0.02))')
         else:
             lines.append(
                 f'sl.add_room(width={w}, depth={d}, height={h}, floor_mat=m_floor, wall_mat=m_wall, '
@@ -656,7 +656,7 @@ class DeclarativeSceneGraph:
                 )
             elif okind == "arch":
                 lines.append(mat_line)
-                lines.append(f'_objs["{nm}"] = sl.add_arch("{nm}", xy={xy}, span={max(1.4, obj["size"][0])}, pillar_h={max(1.8, th)}, mat={mat_var})')
+                lines.append(f'_objs["{nm}"] = sl.add_arch("{nm}", xy={xy}, span={max(1.4, obj["size"][0])}, pillar_h={max(1.8, th)}, rot_z_deg={rot}, mat={mat_var})')
             elif okind in ("pedestal", "cyl", "cylinder"):
                 lines.append(mat_line)
                 rad = round(max(0.12, obj["size"][0] * 0.5), 3)
@@ -668,23 +668,23 @@ class DeclarativeSceneGraph:
             elif okind == "box":
                 lines.append(mat_line)
                 sz = (obj["size"][0], obj["size"][1], th)
-                lines.append(f'_objs["{nm}"] = sl.add_box("{nm}", xy={xy}, size={sz}, z_base={z_expr}, mat={mat_var}, bevel=0.01)')
+                lines.append(f'_objs["{nm}"] = sl.add_box("{nm}", xy={xy}, size={sz}, z_base={z_expr}, rot_z_deg={rot}, mat={mat_var}, bevel=0.01)')
             elif okind == "bed":
-                lines.append(f'_objs["{nm}"] = sl.add_bed("{nm}", xy={xy}, size=(1.75, 2.05, {max(0.45, min(0.75, th))}))')
+                lines.append(f'_objs["{nm}"] = sl.add_bed("{nm}", xy={xy}, size=(1.75, 2.05, {max(0.45, min(0.75, th))}), rot_z_deg={rot})')
             elif okind == "kitchen_island":
-                lines.append(f'_objs["{nm}"] = sl.add_kitchen_island("{nm}", xy={xy}, size=(2.25, 0.95, {max(0.85, min(1.05, th))}))')
+                lines.append(f'_objs["{nm}"] = sl.add_kitchen_island("{nm}", xy={xy}, size=(2.25, 0.95, {max(0.85, min(1.05, th))}), rot_z_deg={rot})')
             elif okind == "cabinet_wall":
                 cw = max(3.4, min(float(w) * 0.82, obj["size"][0] if obj["size"][0] > 2.0 else 4.2))
                 cy = max(1.85, min(float(d) * 0.43, xy[1] if xy[1] > 1.2 else float(d) * 0.40))
-                lines.append(f'_objs["{nm}"] = sl.add_cabinet_wall("{nm}", xy=({xy[0]}, {round(cy, 2)}), width={round(cw, 2)}, height={max(2.15, min(2.65, th if th > 1.6 else 2.38))})')
+                lines.append(f'_objs["{nm}"] = sl.add_cabinet_wall("{nm}", xy=({xy[0]}, {round(cy, 2)}), width={round(cw, 2)}, height={max(2.15, min(2.65, th if th > 1.6 else 2.38))}, rot_z_deg={rot})')
             elif okind == "floor_lamp":
                 lines.append(f'_objs["{nm}"] = sl.add_floor_lamp("{nm}", xy={xy}, height={max(1.35, th)})')
             elif okind == "pendant_lamp":
                 lines.append(f'_objs["{nm}"] = sl.add_pendant_lamp("{nm}", xy={xy}, ceiling_z={h}, drop={max(0.55, min(1.5, th))})')
             elif okind == "rug":
-                lines.append(f'_objs["{nm}"] = sl.add_rug("{nm}", xy={xy}, size=({obj["size"][0]}, {obj["size"][1]}))')
+                lines.append(f'_objs["{nm}"] = sl.add_rug("{nm}", xy={xy}, size=({obj["size"][0]}, {obj["size"][1]}), rot_z_deg={rot})')
             elif okind == "wall_art":
-                lines.append(f'_objs["{nm}"] = sl.add_wall_art("{nm}", xy={xy}, width={obj["size"][0]}, height={th}, z_center=1.65)')
+                lines.append(f'_objs["{nm}"] = sl.add_wall_art("{nm}", xy={xy}, width={obj["size"][0]}, height={th}, z_center=1.65, rot_z_deg={rot})')
             else:
                 tint_arg = f", tint_color={tuple(rgb)}, tint_strength=0.78" if rgb is not None else ""
                 lines.append(

@@ -1,0 +1,214 @@
+{
+  "s3_uri": "s3://img2cad-hy3d-cache-211125529762/img2cad-hy3d-1500/",
+  "audit_runtime_s": 7.68,
+  "completed_items_count": 600,
+  "orphan_prefixes_count": 0,
+  "total_items_storage_gb": 3.803,
+  "packed_shards_count": 24,
+  "packed_objects": [
+    {
+      "key": "img2cad-hy3d-1500/packed/manifest_00.json",
+      "size_mb": 0.11
+    },
+    {
+      "key": "img2cad-hy3d-1500/packed/manifest_01.json",
+      "size_mb": 0.12
+    },
+    {
+      "key": "img2cad-hy3d-1500/packed/manifest_02.json",
+      "size_mb": 0.11
+    },
+    {
+      "key": "img2cad-hy3d-1500/packed/manifest_03.json",
+      "size_mb": 0.12
+    },
+    {
+      "key": "img2cad-hy3d-1500/packed/manifest_04.json",
+      "size_mb": 0.12
+    },
+    {
+      "key": "img2cad-hy3d-1500/packed/manifest_05.json",
+      "size_mb": 0.11
+    },
+    {
+      "key": "img2cad-hy3d-1500/packed/manifest_06.json",
+      "size_mb": 0.12
+    },
+    {
+      "key": "img2cad-hy3d-1500/packed/manifest_07.json",
+      "size_mb": 0.12
+    },
+    {
+      "key": "img2cad-hy3d-1500/packed/manifest_08.json",
+      "size_mb": 0.12
+    },
+    {
+      "key": "img2cad-hy3d-1500/packed/manifest_09.json",
+      "size_mb": 0.12
+    },
+    {
+      "key": "img2cad-hy3d-1500/packed/manifest_10.json",
+      "size_mb": 0.12
+    },
+    {
+      "key": "img2cad-hy3d-1500/packed/manifest_11.json",
+      "size_mb": 0.12
+    },
+    {
+      "key": "img2cad-hy3d-1500/packed/shard_00.tar.gz",
+      "size_mb": 310.46
+    },
+    {
+      "key": "img2cad-hy3d-1500/packed/shard_01.tar.gz",
+      "size_mb": 269.25
+    },
+    {
+      "key": "img2cad-hy3d-1500/packed/shard_02.tar.gz",
+      "size_mb": 308.28
+    },
+    {
+      "key": "img2cad-hy3d-1500/packed/shard_03.tar.gz",
+      "size_mb": 305.86
+    },
+    {
+      "key": "img2cad-hy3d-1500/packed/shard_04.tar.gz",
+      "size_mb": 297.78
+    },
+    {
+      "key": "img2cad-hy3d-1500/packed/shard_05.tar.gz",
+      "size_mb": 299.61
+    },
+    {
+      "key": "img2cad-hy3d-1500/packed/shard_06.tar.gz",
+      "size_mb": 316.99
+    },
+    {
+      "key": "img2cad-hy3d-1500/packed/shard_07.tar.gz",
+      "size_mb": 326.54
+    },
+    {
+      "key": "img2cad-hy3d-1500/packed/shard_08.tar.gz",
+      "size_mb": 355.05
+    },
+    {
+      "key": "img2cad-hy3d-1500/packed/shard_09.tar.gz",
+      "size_mb": 309.34
+    },
+    {
+      "key": "img2cad-hy3d-1500/packed/shard_10.tar.gz",
+      "size_mb": 317.22
+    },
+    {
+      "key": "img2cad-hy3d-1500/packed/shard_11.tar.gz",
+      "size_mb": 324.18
+    }
+  ],
+  "source_breakdown": {
+    "ade20k_indoor": 330,
+    "ade20k_outdoor_arch": 240,
+    "ellljoy_interior_design": 30
+  },
+  "total_s3_glbs": 1485,
+  "total_s3_masks": 1085,
+  "total_meta_objects": 1485,
+  "glb_count_histogram": {
+    "0": 24,
+    "1": 41,
+    "2": 161,
+    "3": 374
+  },
+  "yaw_value_histogram": {
+    "0.0": 1485
+  },
+  "health_summary": {
+    "healthy_with_ge_1_glb": 576,
+    "zero_glb_items_count": 24,
+    "corrupt_glb_items_count": 0,
+    "missing_mask_and_crop_count": 0,
+    "missing_depth_count": 0,
+    "meta_vs_s3_glb_count_mismatch": 0,
+    "meta_read_errors": 0,
+    "total_bad_items_needing_regen": 24
+  },
+  "sample_healthy_ids": [
+    "ade_in_000280",
+    "ade_in_000302",
+    "ade_in_000321",
+    "ade_in_002017",
+    "ade_in_002031",
+    "ade_in_002044",
+    "ade_in_002058",
+    "ade_in_002072",
+    "ade_in_002085",
+    "ade_in_002100",
+    "ade_in_002113",
+    "ade_in_002129",
+    "ade_in_002143",
+    "ade_in_002156",
+    "ade_in_002170",
+    "ade_in_002183",
+    "ade_in_002198",
+    "ade_in_002212",
+    "ade_in_002225",
+    "ade_in_002239",
+    "ade_in_002252",
+    "ade_in_002266",
+    "ade_in_002280",
+    "ade_in_002294",
+    "ade_in_002308"
+  ],
+  "zero_glb_photo_ids": [
+    "ade_in_002381",
+    "ade_in_002463",
+    "ade_in_003426",
+    "ade_in_006086",
+    "ade_in_024737",
+    "ade_out_000106",
+    "ade_out_000574",
+    "ade_out_000576",
+    "ade_out_000924",
+    "ade_out_007853",
+    "ade_out_008996",
+    "ade_out_008998",
+    "ade_out_010136",
+    "ade_out_017123",
+    "ade_out_017469",
+    "ade_out_018226",
+    "ade_out_018324",
+    "ade_out_020289",
+    "ade_out_023767",
+    "ade_out_023997",
+    "ade_out_024712",
+    "int_0011",
+    "int_0016",
+    "int_0029"
+  ],
+  "corrupt_glb_photo_ids": [],
+  "bad_photo_ids": [
+    "ade_in_002381",
+    "ade_in_002463",
+    "ade_in_003426",
+    "ade_in_006086",
+    "ade_in_024737",
+    "ade_out_000106",
+    "ade_out_000574",
+    "ade_out_000576",
+    "ade_out_000924",
+    "ade_out_007853",
+    "ade_out_008996",
+    "ade_out_008998",
+    "ade_out_010136",
+    "ade_out_017123",
+    "ade_out_017469",
+    "ade_out_018226",
+    "ade_out_018324",
+    "ade_out_020289",
+    "ade_out_023767",
+    "ade_out_023997",
+    "ade_out_024712",
+    "int_0011",
+    "int_0016",
+    "int_0029"
+  ],
+  "orphan_photo_ids": []
+}
