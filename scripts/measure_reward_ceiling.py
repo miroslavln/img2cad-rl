@@ -30,7 +30,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from blender_env.headless_blender import execute_headless_blender
-from blender_env.reward import BlenderSceneSpec, evaluate_blender_scene_result
+from blender_env.reward import BlenderSceneSpec, compute_lpips_similarity, evaluate_blender_scene_result
 from run_nano_banana_eval import EVAL_DIR, NANO_BANANA_TASKS
 
 
@@ -175,6 +175,10 @@ def _rehydrate_result(out_dir: Path, d: dict[str, Any]):
 
 def score_ceiling_scenes(out_dir: Path) -> dict[str, Any]:
     t0 = time.perf_counter()
+    # The reward silently drops LPIPS when it cannot load, which makes the ceiling incomparable with GPU eval scores
+    probe = Image.new("RGB", (64, 64), (128, 128, 128))
+    if compute_lpips_similarity(probe, probe) is None:
+        raise RuntimeError("LPIPS is unavailable (`pip install lpips`); refusing to measure a ceiling without it.")
     work_dir = out_dir / "ceiling_renders"
     manifest = json.loads((work_dir / "render_manifest.json").read_text(encoding="utf-8"))
     resolution = int(manifest["resolution"])

@@ -4,6 +4,8 @@
 >
 > **Approach:** Geometry comes from vision models and solvers, not LLM-written coordinates. The VLM handles what they lack: object relations, materials, lighting, and visual correction. RL is used only if untrained search leaves a measurable gap.
 >
+> **Status (2026-12-27):** S0 and the S1.1 pilot are done; the S1 gate is still open. Next: stage `3D-FRONT`, push the fixes, run S1.2.
+>
 > **Revision note (2026-12-26 v4):** Main changes from v3: (1) imported assets ignored `rot_z_deg` in every earlier phase; now fixed and tested, so Phase 13 must be re-run before it is a baseline; (2) `Hypersim` meshes are not free, so it is scored on 3D boxes and visible surfaces only; (3) `3D-FRONT` is limited to `MIDI`'s published test split; (4) raw `SAM 3D Objects` gets its own row, and 5 vs 7 DoF is an ablation; (5) margins come from the S1 pilot; (6) the asset-transfer check moves after SFT, where it can actually be run; (7) S1 is re-budgeted. Section 6 has the full history.
 
 ---
@@ -58,7 +60,7 @@ Stochastic systems use 3 seeds and report mean ± std (in S1, on a fixed 20-scen
 
 | Set | Role | Metrics |
 | :--- | :--- | :--- |
-| **`Hypersim`, 50 held-out clean scenes** (tone-mapped, whole-object filtered) | **Primary: layout** | Symmetry-aware 3D box IoU; *visible-surface* F-score and Chamfer |
+| **`Hypersim`, 50 held-out views of 23 rooms** (tone-mapped, whole-object filtered) | **Primary: layout** | Symmetry-aware 3D box IoU; *visible-surface* F-score and Chamfer |
 | **`3D-FRONT`, 30 scenes from `MIDI`'s test split** | **Primary: full geometry & yaw** | Full-scene F-score and Chamfer, 3D box IoU, yaw error, native Cycles relighting error |
 | **50 held-out real photos** (`ADE20K` + others) | Secondary (no 3D ground truth) | LPIPS, DreamSim/DINOv2, mask IoU, zero-collision rate, blind human preference |
 | **Editability & relighting suite** (built in S0) | **Primary** for the claim | See 3.3 |
@@ -74,7 +76,7 @@ Stochastic systems use 3 seeds and report mean ± std (in S1, on a fixed 20-scen
 
 | Baseline | Use | Caveat |
 | :--- | :--- | :--- |
-| **`SAM 3D Objects`** (Meta, Nov 2025) | Main baseline (**raw output**) and backbone candidate | Needs ≥32 GB VRAM and gated checkpoint access. `SAM License` requires acknowledgement in publications and carries its terms to redistributed derivatives (check before releasing weights or commercial use) |
+| **`SAM 3D Objects`** (Meta, Nov 2025) | Main baseline (**raw output**) and backbone candidate | Officially needs ≥32 GB VRAM (peaked at 24.4 GB without texture baking); gated checkpoint access. `SAM License` requires acknowledgement in publications and carries its terms to redistributed derivatives (check before releasing weights or commercial use) |
 | **`MIDI`** (CVPR 2025) | Multi-object baseline | Trained on `3D-FRONT`; normalized scale; texture is a separate stage |
 | **Phase 13** (`7B`, token-guessed layout) | Internal baseline | Its `0.2470` is a dev-set score from renders where imported assets could not rotate; re-run with the fix. It was also trained under the bug, so it may have learned to ignore yaw |
 
@@ -106,10 +108,10 @@ Do not proceed past a failed gate. Set the numeric margins marked † from the *
 2. **Asset rotation: fixed in code; data still to repair if `D` wins.** There were two bugs:
    - *Crash:* the calibration script failed on `import datasets` inside Blender, which still exited 0. Fixed by `ca51f38`, committed *after* the Phase 14 run.
    - *Ignored rotation & off-center pivot:* glTF imports use quaternion mode, so `rotation_euler` had no effect (**every `.glb` and Poly Haven asset in earlier phases rendered at 0°**), and uncentered mesh bounds swung assets on an arc. Both are fixed across all three `scene_lib.py` loaders and covered by `tests/test_asset_rotation.py`.
-   - *Remaining (only if `D` wins S1):* recompute `canonical_yaw_deg` for the S3 cache and check ~20 real `Hunyuan3D-2` assets by eye; pass through or drop `rot_z_deg` for `box`, `bed`, `kitchen_island`, `rug`, `arch`, and `cabinet_wall` in `scene_graph_tools.py`.
+   - *Remaining (only if `D` wins S1):* recompute `canonical_yaw_deg` for the S3 cache and check ~20 real `Hunyuan3D-2` assets by eye. (`scene_graph_tools.py` now passes `rot_z_deg` through for all kinds.)
 3. **Close the physics name exploit (`tests/test_structural_exploit.py`).** Closed via a typed `obj["is_structural"] = True` custom property set solely by architectural builders from object `kind` (never substring matching on object names), and excluded structural meshes from the floating-penalty denominator.
-4. **Measure the reward ceiling (`outputs/s0_audit/reward_ceiling_report.json`).** Cycles self-render ceiling (`24` vs `64` spp): **`R = 0.9295`** (~`0.07` irreducible Monte Carlo + perceptual metric noise). Hand-authored parametric `scene_lib` DSL ceiling on `Nano Banana v2`: **`R = 0.3480`** (`modern_dining_room`: `0.4153`, `scandi_bedroom`: `0.3407`, `stone_courtyard_arch`: `0.2879`), confirming parametric primitives alone cap out near `~0.35`.
-5. **Build the harness (`12/12` Cycles unit tests passing):** `benchmarks/eval_recon.py` (`Hypersim` boxes and vectorized raycast visible surfaces + `3D-FRONT` test split) and `benchmarks/eval_editability.py` (native Cycles relighting + scripted edits), with ID-disjointness checks and the shared `Sim(3)` alignment rule.
+4. **Measure the reward ceiling (`outputs/s0_audit/reward_ceiling.json`).** Cycles self-render ceiling (`24` vs `48` spp): **`R = 0.9295`, provisional.** `LPIPS` was not installed for this run and was silently dropped, so it is not comparable with Phase 13/14 scores, which include it. Re-measure before S3 (`scripts/measure_reward_ceiling.py` now refuses to run without `LPIPS`). Hand-authored parametric `scene_lib` DSL ceiling on `Nano Banana v2`: **`R = 0.3480`** (`modern_dining_room`: `0.4153`, `scandi_bedroom`: `0.3407`, `stone_courtyard_arch`: `0.2879`), confirming parametric primitives alone cap out near `~0.35`.
+5. **Build the harness (unit tests passing):** `benchmarks/eval_recon.py` (`Hypersim` boxes and vectorized raycast visible surfaces + `3D-FRONT` test split) and `benchmarks/eval_editability.py` (native Cycles relighting + scripted edits), with ID-disjointness checks and the shared `Sim(3)` alignment rule.
 
 **Go:** cache audit report is saved; the rotation test passes and yaw looks right on real cached assets; the name exploit is closed by unit test; a ground-truth scene scores near-perfect in the harness and a deliberately perturbed one scores worse; the reward ceiling is recorded.
 
@@ -132,20 +134,20 @@ Same `Hypersim` + `3D-FRONT` scenes and same input masks where a system accepts 
      - **`B` (`MIDI-3D`, OOD on `Hypersim`):** `Box IoU = 0.1226`, `Box F1@0.25 = 0.1928`, `Vis F1@5cm = 0.0509`, `Vis F1@10cm = 0.1396`, `Chamfer = 50.9 cm`, `89.6 s/scene`.
      - **`A` (`Phase 13 7B` LoRA w/ glTF rotation fix + shared `HY3D` shapes):** `Box IoU = 0.0589`, `Box F1@0.25 = 0.0639`, `Vis F1@5cm = 0.0285`, `Vis F1@10cm = 0.0728`, `Chamfer = 81.6 cm`, `unaligned metric err = 64.6%`, `150.2 s/scene` (`13.9 s` VLM).
    - **Pilot decisions & defect fix before the 80-scene run:**
-     - **Locked margins† (`N=10` paired bootstrap 95% CI half-width + seed std):** `ΔBoxIoU† = 0.127`, `ΔVisF1@5cm† = 0.167` (expected to tighten ~`0.35×` at `N=80`; `3D-FRONT` yaw margin† to be set on `3D-FRONT`).
+     - **Margins†:** to beat A and B: `ΔBoxIoU† = 0.127`, `ΔVisF1@5cm† = 0.167` (pilot bootstrap and seed noise, locked). To be "no worse than C0": the lower 95% bound of the difference must stay above `-0.05` Box IoU and `-0.03` F1@5cm, about 10% of C0's pilot score. This limit is a judgment call set before S1.2; reusing `0.127` would have let a system lose a quarter of C0's score. The `3D-FRONT` yaw margin† is still to be set.
      - **Drop `7-DoF` in favor of `5-DoF`:** `D_7dof - D_5dof` is `-0.0037` Box IoU (`95% CI [-0.021, +0.015]`) and `+0.0008` Vis F1@5cm (`95% CI [-0.011, +0.014]`).
      - **Cap `System A` at the 20-scene subset:** `A` trails `D_5dof` by `-0.2325` Box IoU and `C0` by `-0.4349` Box IoU (`95% CI [-0.500, -0.369]`).
      - **`C1` cleanup fixed; earlier `0.4540` retracted:** that figure did not match the committed code, which scored `0.328` Box IoU (offline re-score). The cause was not scale, which the shared alignment removes. Pushing overlapping boxes apart broke correct layouts (11 of 124 ground-truth pairs overlap, e.g. chairs under tables), and lifting only the sunken objects distorted the rest. Cleanup now lifts the whole scene together, and separation is opt-in. **Re-scored `C1`: Box IoU `0.492`, Box F1@0.25 `0.917`, metric scale error `~10.5%`** (`C0`: `0.494`, `0.917`). So cleanup is harmless but adds no layout accuracy. Reproduce with `python -m benchmarks.rescore_s1_c1`. Visible F-score needs the predicted meshes and has not been re-scored.
      - **Gravity check added:** on `ai_022_001`, `MoGe-2` normals gave a `36°` camera roll and `D` scored `0.000`. Layer 1 now reports `gravity_support` and `low_confidence_gravity`, and uses a level camera when a large roll has weak support. With local `MoGe-2` ViT-B the error there drops from `34°` to `6.4°`; the other 9 scenes are unchanged (`≤2°`). The threshold was set on these 10 scenes, so check it on new ones.
-     - **`D` has not been re-scored:** it used the same faulty cleanup and the bad gravity estimate, and its pre-cleanup raw poses were not saved. Note also that only JSON metadata/poses (`s1_progress_meta_latest.tar.gz`) were synced to S3 before pilot instance `#68270977` was destroyed — the `1.9 GB` `hy3d_shapes` `.glb`s and `4.0 GB` `C0` `.ply`s were not uploaded — so re-scoring `D` or `C1` visible F-score on the pilot requires a short GPU pass rather than an offline S3 reload.
-     - **Open: floor height & coupled solver Z-bounds (diagnosed, fix pending before S1.2).** All 8 pilot scenes with `visible_floor_fraction >= 0.08` matched GT camera height closely (including `ai_008_005`: `0.35 m` vs GT `0.36 m`), whereas `ai_001_010` (`4.05%` visible floor, GT `1.55 m`) and `ai_022_001` (`0.55%` visible floor, GT `1.81 m`) hit the `0.35 m` minimum. Root cause: in `moge_room.py`'s `< 8%` visible-floor fallback, every real floor-standing object touched an image border or was base-occluded, leaving only elevated wall cabinets / ceiling lamps in `obj_bottoms`; `floor_z_in_rot = min(obj_bottoms)` overwrote a valid `-1.55 m` RANSAC floor plane (`>15,000` pixels), putting 80% of observed 3D room points `1.2 m` underground (`Z < 0`) and causing `(max(0.0, z0_init - 0.10), z0_init + 0.25)` in `pose_solver.py` to invert bounds when `z0_init < -0.25`. `C1` no longer depends on floor height; `D` and room building do, so both defects must be fixed before S1.2.
-     - **Benchmark staging status:** `50` held-out `Hypersim` test scenes (`23` unique scenes, 100% disjoint from the 600 S3 IDs, 12 `Nano Banana v2` scenes, and 10 pilot scenes) are staged locally, and `MIDI`'s public `3D-FRONT` test-split repository (`datasets/huanngzh/3D-Front`, containing `midi_test_room_ids.json`, `3D-FRONT-TEST-RENDER.tar.gz`, and `3D-FRONT-TEST-SCENE.tar.gz`) has been verified for staging the `30` `3D-FRONT` test scenes once the floor-height fix is applied.
+     - **`D` has not been re-scored:** it used the same faulty cleanup and the bad gravity estimate, and its pre-cleanup raw poses were not saved. Only JSON metadata/poses (`s1_progress_meta_latest.tar.gz`) were synced to S3 before pilot instance `#68270977` was destroyed — the `1.9 GB` `hy3d_shapes` `.glb`s and `4.0 GB` `C0` `.ply`s were not uploaded — so re-scoring `D` or `C1` visible F-score on the pilot would need another GPU pass. That is not budgeted, because S1.2 replaces it. S1.2 uploads the shapes, meshes, and raw poses.
+     - **Floor height fixed:** when less than 8% of the floor was visible, the lowest *unclipped* object replaced a correct floor plane, and in two scenes that object was a wall cabinet or lamp. Objects can now lower the floor but not raise it. With local `MoGe-2` ViT-B, `ai_001_010` goes from `0.35 m` to `1.53 m` (true `1.55 m`) and `ai_022_001` from `0.35 m` to `2.39 m` (true `1.81 m`; still wrong because gravity there is unreliable, so it is flagged low-confidence). The other 8 are unchanged. The `pose_solver.py` Z-bounds do not invert as an earlier draft said: `z0_init` is never below the support height, which is always 0.
+     - **Benchmark staging status:** `50` held-out `Hypersim` **views of `23` rooms** are staged locally, disjoint from the 600 S3 IDs, 12 `Nano Banana v2` scenes, and 10 pilot scenes. Views of one room are not independent, so confidence intervals average per room and resample rooms: expect them to shrink to about `0.66×` of the pilot's, not `0.35×`. `MIDI`'s public `3D-FRONT` test split (`datasets/huanngzh/3D-Front`) has been verified; its `30` scenes still need staging.
      - **Gate status: not passed.** `C1` meets the Box IoU conditions, but its visible F-score and all `3D-FRONT` results are missing.
-2. **Full run (50 `Hypersim` + 30 `3D-FRONT`):** one seed everywhere, three seeds on a fixed 20-scene subset (`System A` on the 20-scene subset only; `System D` with `5-DoF` only). Skip textures; no S1 metric uses them. A and D share the same `Hunyuan3D-2` shapes.
+2. **Full run (50 `Hypersim` + 30 `3D-FRONT`):** one seed everywhere, three seeds on a fixed 20-scene subset (`System A` on the 20-scene subset only; `System D` with `5-DoF` only; `MIDI` at its default 50 steps, not the pilot's 35). Launch with `S1_GIT_COMMIT` set to a pushed commit; the script aborts if the code does not match. Skip textures; no S1 metric uses them. A and D share the same `Hunyuan3D-2` shapes.
 
 **Primary metrics:** 3D box IoU and scene F-score (visible-surface on `Hypersim`, full on `3D-FRONT`), plus yaw error on `3D-FRONT`. **Mask IoU is diagnostic only:** D optimizes it directly, and a wrong depth/scale pair can still match a silhouette.
 
-**Go:** C1 or D beats A and B on both primary metrics by more than the margin†, **and** is no worse than C0 (raw `SAM 3D Objects`) within the margin†.
+**Go:** C1 or D beats A and B on both primary metrics by more than the margin†, **and** is no worse than C0 (raw `SAM 3D Objects`) within its separate, tighter margin†. The report computes this per benchmark (`s1_gate`); missing data never counts as a pass.
 - **C1 wins or ties D:** use `SAM 3D Objects`; drop the custom solver except contact/extent cleanup. If C1 does not beat C0, drop the cleanup too, apart from what physics validity needs. The S3 cache then holds the wrong asset type, which S3b checks.
 - **D wins:** keep `Hunyuan3D-2` + `Orient Anything` + the better of the 5/7-DoF solvers (reusing the audited S3 `.glb` cache directly).
 - **Neither wins:** stop. Diagnose by swapping in ground-truth camera, masks, and depth one at a time.
@@ -160,12 +162,12 @@ Same `Hypersim` + `3D-FRONT` scenes and same input masks where a system accepts 
 ### S3a — VLM agent without training *(GPU)*
 Run `7B` with Layer 4 tools on the S1/S2 output. Compare: no agent (Layers 1–3 only), one pass, and Best-of-*K* (`K=4`, up to 3 turns). Verifier choices must not use test ground truth.
 
-**Go to S3b only if** the agent helps over Layers 1–3 alone, **and** a gap larger than the margin† remains below the S0 ceiling. If Best-of-*K* already reaches the ceiling, skip RL and go to final evaluation.
+**Go to S3b only if** the agent helps over Layers 1–3 alone, **and** a gap larger than the margin† remains below the **re-measured self-render ceiling** (not the `0.35` hand-authored score, which is a baseline, not a limit). If Best-of-*K* already reaches the ceiling, skip RL and go to final evaluation.
 
 ### S3b — SFT and RL *(GPU)*
 - Build and smoke-test the two-turn rollout loop locally first (current GRPO scores a single completion).
 - `7B` SFT (~150 steps) using **real measured** Cycles critiques, then 2-turn GRPO (~200 steps) using persistent Blender workers.
-- **Asset-transfer check (only if C1 won S1):** after SFT and before GRPO, run the SFT adapter on 20 dev scenes with both asset types. If it is worse on `SAM 3D Objects` assets by more than the margin†, regenerate the 600-photo cache with `SAM 3D Objects` (~5 GPU-hours) and repeat SFT.
+- **Asset-transfer check (only if C1 won S1):** after SFT and before GRPO, run the SFT adapter on 20 dev scenes with both asset types. If it is worse on `SAM 3D Objects` assets by more than the margin†, regenerate the 600-photo cache with `SAM 3D Objects` (~3.1 GPU-hours) and repeat SFT.
 - Compare against S3a at the **same render budget**.
 
 **Go:** the trained `7B` beats untrained Best-of-*K* on held-out scenes beyond the margin†, with no loss in 3D layout metrics.
@@ -183,12 +185,12 @@ Remaining Vast.ai credit: **$28.32** as of 2026-12-27 (after the **$3.05** S1.1 
 | :--- | :--- | :---: | :---: |
 | S0 | Local audit, yaw fix, name-exploit fix, harness *(completed)* | 0 | $0 |
 | S1.1 Pilot | Setup + 10 `Hypersim` scenes × 3 seeds × 6 variants *(completed)* | 4.9 | **$3.05** *(spent)* |
-| S1.2 Full | 80 scenes (`120` runs for B/C/D_5dof, `60` runs for A, measured timings below) | ~9.0 | ~$5.2–5.8 |
+| S1.2 Full | 80 scenes (`120` runs for B/C/D_5dof, `60` runs for A, measured timings below) | ~10 | ~$5.8–6.4 |
 | S2 | Ablations + partial occluded regeneration | ~3–4 | ~$2–2.5 |
 | S3a | 50 scenes × 3 seeds × `K=4` × 3 turns = 1,800 renders | ~7–8 | ~$4–5 |
 | S3b | SFT ~1 h + 2-turn GRPO ~5 h + held-out eval ~5–6 h | ~11–12 | ~$6.5–7.5 |
 | *(Contingency)* | Only if C1 wins S1 *and* the S3b transfer check fails (`SAM 3D` @ `7.4 s/obj`) | *(~3.1)* | *(~$1.9)* |
-| **Total S1–S3b** | *(including $3.05 spent on S1.1)* | **~35–38** *(+3.1 if re-cached)* | **~$20.8–23.9** *(~$22.7–25.8 w/ re-cache)* |
+| **Total S1–S3b** | *(including $3.05 spent on S1.1)* | **~36–39** *(+3.1 if re-cached)* | **~$21.4–24.5** *(~$23.3–26.4 w/ re-cache)* |
 | S4 gate | 48 GB GPU (`32B` zero-shot + Best-of-*K*) | ~4 | ~$2.5 *(within remaining credit)* |
 | S4 training | See `NEXT_GEN_32B_ARCHITECTURE.md` §7 | — | **Not funded in current credit** |
 
@@ -198,9 +200,9 @@ Remaining Vast.ai credit: **$28.32** as of 2026-12-27 (after the **$3.05** S1.1 
   - `Hunyuan3D-2` shape-only (`30` steps, shared by A & D): **`25.2 s/object`** (`136.3 s/scene` at 5.4 objs; `~113 s/scene` at ~4.5 objs → `~3.8 h` for 120 scene-runs).
   - `System D_5dof` pose solver: **`~3.7 s/scene`** incremental (`148.9 s/scene` total w/ shared `HY3D`).
   - `System A` (`Phase 13 7B` Unsloth 4-bit): **`13.9 s/scene`** incremental VLM (`~0.25 h` on the 20-scene × 3-seed subset).
-  - `System B` (`MIDI-3D`, `35` steps): **`16.6 s/object`** (`89.6 s/scene` at 5.4 objs → `~2.5 h` for 120 scene-runs).
+  - `System B` (`MIDI-3D`, `35` steps): **`16.6 s/object`** (`89.6 s/scene` at 5.4 objs). At 50 steps, estimate `~24 s/object`, `~3.6 h` for 120 scene-runs.
   - `Systems C0 & C1` (`SAM 3D Objects`, shape + vertex color, `24.4 GB` peak VRAM): **`7.4 s/object`** (`40.1 s/scene` at 5.4 objs → `~1.15 h` for 120 scene-runs; also cuts a potential 600-photo S3b re-cache from `~5 h` down to `~3.1 h` / `~$1.90`!).
-- **Budget headroom improved after pilot:** Because `SAM 3D Objects` runs in `7.4 s/object` (`3.4×` faster than `Hunyuan3D-2`) and `System A` + `D_7dof` are pruned early, **$28.32** remaining credit comfortably covers S1.2 (`~$5.5`), S2 (`~$2.3`), S3a (`~$4.5`), S3b (`~$7.0`), **and** the `$1.9` S3b `SAM 3D` re-cache contingency if needed (`~$6–9` buffer remaining).
+- **Budget headroom improved after pilot:** Because `SAM 3D Objects` runs in `7.4 s/object` (`3.4×` faster than `Hunyuan3D-2`) and `System A` + `D_7dof` are pruned early, **$28.32** remaining credit comfortably covers S1.2 (`~$6.1`), S2 (`~$2.3`), S3a (`~$4.5`), S3b (`~$7.0`), **and** the `$1.9` S3b `SAM 3D` re-cache contingency if needed (`~$5–8` buffer remaining).
 - Main uncosted item: engineering time, primarily the S3b two-turn rollout loop and `3D-FRONT` / CC0 `.blend` staging.
 
 ---
@@ -218,7 +220,7 @@ Remaining Vast.ai credit: **$28.32** as of 2026-12-27 (after the **$3.05** S1.1 
 | Fair rendering vs Layer 1 | Shared room for all evals (v2) | Gifting baselines Layer 1 in final eval hides Layer 1's contribution | Shared room in S1; both native-baseline and `Layers 1–3 vs 1–4` in S3/Final |
 | S3 cache coupling | Assumed ready (v1), audited only (v2), transfer test before S3b (v3) | v3 tested a trained agent before the phase that trains it | Transfer check after SFT, before GRPO |
 | RL justification & budget | Bundled SFT+RL at `$0.45/hr`; S1 at 6–8 h (v3) | Could not isolate RL gain; S1 had grown to 80 scenes | S3a/S3b split at ~$0.60/hr; S1 at 14–20 h |
-| Margins† | From S0 (v2–v3) | S0 never runs `MIDI` or `SAM 3D Objects` | From the S1 pilot, whose scenes are then excluded |
+| Margins† | From S0 (v2–v3) | S0 never runs `MIDI` or `SAM 3D Objects` | From the S1 pilot, whose scenes are then excluded; separate, tighter margin for "no worse than C0" |
 
 ## 7. References
 - `SAM 3D Objects`: [paper](https://arxiv.org/abs/2511.16624), [code](https://github.com/facebookresearch/sam-3d-objects)

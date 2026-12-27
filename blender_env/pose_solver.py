@@ -42,6 +42,7 @@ class SolvedObjectPose:
     yaw_deg: float
     loss: float
     dof: int
+    raw_center_xyz: Optional[tuple[float, float, float]] = None  # Solver output before scene cleanup
 
     def to_oriented_box(self, symmetry: str = "4way", front_axis_verified: bool = True) -> OrientedBox3D:
         return OrientedBox3D(
@@ -622,6 +623,7 @@ def solve_scene_poses(
                 yaw_deg=cb.yaw_deg,
                 loss=sp.loss,
                 dof=sp.dof,
+                raw_center_xyz=sp.center_xyz,
             )
 
     return solved

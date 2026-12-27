@@ -24,6 +24,7 @@ import argparse
 import json
 import math
 import os
+import re
 from pathlib import Path
 import sys
 import time
@@ -267,12 +268,21 @@ def _verify_shared_room_physics_in_blender(
     }
 
 
+def _room_id(scene_id: str) -> str:
+    """Group views of one `Hypersim` room (`hypersim_ai_013_010_cam_00_f0010` -> `ai_013_010`); other IDs are their own."""
+    m = re.match(r"hypersim_(ai_\d+_\d+)_cam_", scene_id)
+    return m.group(1) if m else scene_id
+
+
 def compute_paired_bootstrap_margins(
     per_scene_by_system: dict[str, dict[str, list[dict[str, Any]]]],
     n_boot: int = 2000,
     alpha: float = 0.05,
 ) -> dict[str, Any]:
-    """Compute scene-level paired bootstrap 95% CIs + multi-seed std to set empirical S1 margins† (Plan §4)."""
+    """Compute paired bootstrap 95% CIs + multi-seed std to set empirical S1 margins† (Plan §4).
+
+    Views of the same room are not independent, so differences are averaged per room and rooms are resampled.
+    """
     rng = np.random.default_rng(20261227)
     metrics = ("aligned_mean_box_iou", "aligned_fscore_5cm", "vis_fscore_5cm", "yaw_error_deg")
 
@@ -306,14 +316,11 @@ def compute_paired_bootstrap_margins(
             pair_key = f"{s2}_minus_{s1}"
             comparisons[pair_key] = {}
             for m in metrics:
-                diffs = np.array(
-                    [
-                        scene_means[s2][sid][m] - scene_means[s1][sid][m]
-                        for sid in common_sids
-                        if m in scene_means[s1][sid] and m in scene_means[s2][sid]
-                    ],
-                    dtype=np.float64,
-                )
+                by_room: dict[str, list[float]] = {}
+                for sid in common_sids:
+                    if m in scene_means[s1][sid] and m in scene_means[s2][sid]:
+                        by_room.setdefault(_room_id(sid), []).append(scene_means[s2][sid][m] - scene_means[s1][sid][m])
+                diffs = np.array([np.mean(v) for v in by_room.values()], dtype=np.float64)
                 if len(diffs) < 2:
                     continue
                 idx_boot = rng.integers(0, len(diffs), size=(n_boot, len(diffs)))
@@ -324,6 +331,7 @@ def compute_paired_bootstrap_margins(
                 hw = 0.5 * (hi - lo)
                 half_widths[m].append(hw)
                 comparisons[pair_key][m] = {
+                    "rooms_count": len(diffs),
                     "mean_diff": round(mean_d, 5),
                     "ci95_low": round(lo, 5),
                     "ci95_high": round(hi, 5),

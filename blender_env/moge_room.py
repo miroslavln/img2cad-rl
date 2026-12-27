@@ -8,9 +8,9 @@ Responsibilities:
   3. Estimate 3D gravity (`up_cam`) from floor/ceiling surface normals via RANSAC, or fallback to the cross-product
      of two non-parallel vertical wall normals when floor/ceiling is occluded.
      Weakly supported estimates set `low_confidence_gravity = True`; if they also imply a large roll, use a level camera.
-  4. Handle occluded floors (`< 8%` visible floor coverage): anchor `Z = 0` at the lowest 3D bottom point among
-     detected objects not touching the image border or occluded at their base; otherwise fall back to `1.45m` camera
-     height and flag `low_confidence_floor = True`.
+  4. Handle occluded floors (`< 8%` visible floor coverage): anchor `Z = 0` at the lower of the visible floor patch and
+     the lowest bottom among detected objects not touching the image border or occluded at their base. With neither,
+     fall back to `1.45m` camera height and flag `low_confidence_floor = True`.
   5. Fit gravity-constrained orthogonal room planes (indoor) or 2D-mask-clipped 3D facade polygons (outdoor, never
      infinite intersecting walls).
 """
@@ -400,11 +400,23 @@ def build_room_from_point_map(
                 if not occluded_at_base and np.any(bot_band):
                     obj_bottoms.append(float(np.percentile(pts_rot[..., 2][bot_band], 10)))
 
-        if obj_bottoms:
+        # Objects may lower the floor estimate but never raise it: the only unclipped objects are often wall cabinets
+        # or lamps, and even a small visible floor patch is better evidence than those.
+        if floor_z_in_rot is not None:
+            floor_z_in_rot = min([floor_z_in_rot, *obj_bottoms])
+        elif obj_bottoms:
             floor_z_in_rot = min(obj_bottoms)
-        elif floor_z_in_rot is None:
+            # No floor plane at all: if much of the scene lies below the lowest object, that object is not on the floor
+            z_all = pts_rot[..., 2][vmask]
+            if float(np.mean(z_all < floor_z_in_rot - 0.15)) > 0.10:
+                floor_z_in_rot = float(np.percentile(z_all, 2))
+                low_conf_floor = True
+        else:
             floor_z_in_rot = -1.45
             low_conf_floor = True
+
+    # Floor height is measured along the gravity axis, so it is no more reliable than gravity
+    low_conf_floor = low_conf_floor or low_conf_gravity
 
     cam_height_m = max(0.35, min(4.5, -float(floor_z_in_rot)))
 

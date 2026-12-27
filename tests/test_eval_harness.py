@@ -32,6 +32,8 @@ from benchmarks.eval_editability import (
     evaluate_relighting_case,
     evaluate_scripted_edits,
 )
+from benchmarks.run_s1_bakeoff import compute_paired_bootstrap_margins
+from benchmarks.s1_cloud_runners import evaluate_s1_gate
 from benchmarks.eval_recon import (
     OrientedBox3D,
     Sim3Transform,
@@ -219,6 +221,36 @@ class ReconHarnessTest(unittest.TestCase):
 
 
 @unittest.skipIf(BLENDER is None, "Blender not installed")
+class S1StatisticsTest(unittest.TestCase):
+    @staticmethod
+    def _records(iou: dict[str, float], f1: dict[str, float], sids: list[str]) -> dict:
+        return {
+            s: {sid: [{"aligned_mean_box_iou": iou[s], "vis_fscore_5cm": f1[s]}] for sid in sids} for s in iou
+        }
+
+    def test_bootstrap_resamples_rooms_not_views(self) -> None:
+        # Room 1 has four identical views favouring s2; room 2 has one view favouring s1
+        sids = [f"hypersim_ai_001_001_cam_00_f{i:04d}" for i in range(4)] + ["hypersim_ai_002_001_cam_00_f0000"]
+        recs = {
+            "s1": {sid: [{"aligned_mean_box_iou": 0.5}] for sid in sids},
+            "s2": {sid: [{"aligned_mean_box_iou": 0.7 if "ai_001" in sid else 0.3}] for sid in sids},
+        }
+        cmp = compute_paired_bootstrap_margins(recs)["paired_bootstrap_95ci"]["s2_minus_s1"]["aligned_mean_box_iou"]
+        self.assertEqual(cmp["rooms_count"], 2)
+        self.assertAlmostEqual(cmp["mean_diff"], 0.0, places=6)
+
+    def test_gate_rejects_c1_that_loses_a_fifth_of_c0_and_never_passes_missing_data(self) -> None:
+        sids = [f"room_{i}" for i in range(8)]
+        f1 = {"A_phase13_7b": 0.03, "B_midi": 0.05, "C0_sam3d_raw": 0.30, "C1_sam3d_cleaned": 0.30}
+        good = {"A_phase13_7b": 0.06, "B_midi": 0.12, "C0_sam3d_raw": 0.50, "C1_sam3d_cleaned": 0.49}
+        gate = lambda iou, f: evaluate_s1_gate(compute_paired_bootstrap_margins(self._records(iou, f, sids)))  # noqa: E731
+        self.assertTrue(gate(good, f1)["C1_sam3d_cleaned"]["passed"])
+        self.assertFalse(gate({**good, "C1_sam3d_cleaned": 0.40}, f1)["C1_sam3d_cleaned"]["passed"])
+        self.assertIsNone(gate(good, f1)["D_5dof"]["passed"])
+        no_midi = {k: v for k, v in good.items() if k != "B_midi"}
+        self.assertIsNone(gate(no_midi, f1)["C1_sam3d_cleaned"]["passed"])
+
+
 class EditabilityAndRelightingHarnessTest(unittest.TestCase):
     def _make_base_graph(self) -> DeclarativeSceneGraph:
         sg = DeclarativeSceneGraph()

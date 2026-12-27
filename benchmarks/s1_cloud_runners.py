@@ -492,7 +492,12 @@ def run_stage_system_d(
                     wall_sec=shared_overhead + solver_sec,
                     boxes=boxes,
                     world_meshes=world_meshes,
-                    extra={"solver_only_sec": round(solver_sec, 4), "shared_backbone_sec": round(shared_overhead, 4)},
+                    extra={
+                        "solver_only_sec": round(solver_sec, 4),
+                        "shared_backbone_sec": round(shared_overhead, 4),
+                        # Cleanup changes centers only, so these allow re-scoring other cleanup rules offline
+                        "raw_centers": [[round(float(v), 5) for v in (s.raw_center_xyz or s.center_xyz)] for s in solved],
+                    },
                 )
             print(f"[Stage D] Completed {[t for _, t in dof_pairs]} for {sid} (seed={seed})")
 
@@ -720,7 +725,7 @@ def run_stage_midi(
                 rgb_image=rgb_p,
                 seg_image=seg_p,
                 seed=42 + seed,
-                num_inference_steps=35,
+                num_inference_steps=50,
                 guidance_scale=7.0,
                 do_image_padding=True,
             )
@@ -943,6 +948,40 @@ def _summarize_per_scene_records(
     return {"system_summaries": summaries, "bootstrap_and_margins": bootstrap}
 
 
+# Superiority over A and B: locked from the S1.1 pilot. Non-inferiority to C0: about 10% of C0's pilot score, because the
+# superiority margins would let a system lose a quarter of C0's Box IoU and still count as "no worse".
+SUPERIORITY_MARGINS = {"aligned_mean_box_iou": 0.127, "vis_fscore_5cm": 0.167}
+NON_INFERIORITY_MARGINS = {"aligned_mean_box_iou": 0.05, "vis_fscore_5cm": 0.03}
+
+
+def evaluate_s1_gate(bootstrap: dict[str, Any]) -> dict[str, Any]:
+    """Check `C1` and `D_5dof` against the plan's S1 gate. Missing comparisons are reported as `None`, never as a pass."""
+    pairs = bootstrap.get("paired_bootstrap_95ci", {})
+
+    def diff(cand: str, base: str, metric: str) -> Optional[tuple[float, float]]:
+        """Return `(mean_diff, ci95_low)` for `cand - base`, whichever way round the pair was stored."""
+        fwd = pairs.get(f"{cand}_minus_{base}", {}).get(metric)
+        if fwd:
+            return fwd["mean_diff"], fwd["ci95_low"]
+        rev = pairs.get(f"{base}_minus_{cand}", {}).get(metric)
+        return (-rev["mean_diff"], -rev["ci95_high"]) if rev else None
+
+    out: dict[str, Any] = {}
+    for cand in ("C1_sam3d_cleaned", "D_5dof"):
+        checks: dict[str, Optional[bool]] = {}
+        for metric, margin in SUPERIORITY_MARGINS.items():
+            for base in ("A_phase13_7b", "B_midi"):
+                d = diff(cand, base, metric)
+                checks[f"beats_{base}:{metric}"] = None if d is None else bool(d[0] > margin and d[1] > 0.0)
+        for metric, margin in NON_INFERIORITY_MARGINS.items():
+            d = diff(cand, "C0_sam3d_raw", metric)
+            checks[f"no_worse_than_C0:{metric}"] = None if d is None else bool(d[1] > -margin)
+        vals = list(checks.values())
+        passed = False if False in vals else (None if None in vals else True)
+        out[cand] = {"passed": passed, "checks": checks}
+    return out
+
+
 def _finalize_s1_report(
     per_scene_by_system: dict[str, dict[str, list[dict[str, Any]]]],
     benchmark_name: str,
@@ -953,7 +992,6 @@ def _finalize_s1_report(
     hs_block = _summarize_per_scene_records(per_scene_by_system, dataset_filter="hypersim")
     tf_block = _summarize_per_scene_records(per_scene_by_system, dataset_filter="3d_front")
 
-    # Evaluate S1 Gate against locked S1.1 pilot margins† (ΔBoxIoU† = 0.1272, ΔF1@5cm† = 0.1671) + 95% paired bootstrap CIs
     ov_sum = overall["system_summaries"]
     report = {
         "dataset": benchmark_name,
@@ -963,6 +1001,10 @@ def _finalize_s1_report(
         "by_benchmark": {
             "hypersim": hs_block,
             "3d_front": tf_block,
+        },
+        "s1_gate": {
+            "hypersim": evaluate_s1_gate(hs_block["bootstrap_and_margins"]),
+            "3d_front": evaluate_s1_gate(tf_block["bootstrap_and_margins"]),
         },
         "per_scene_results": per_scene_by_system,
     }
@@ -993,6 +1035,9 @@ def _finalize_s1_report(
                     f"| F1@5cm={v['mean_fscore_5cm']:.4f} | F1@10cm={v['mean_fscore_10cm']:.4f} "
                     f"| Chamfer={v['mean_chamfer_l1_m']*100:.1f}cm{extra}"
                 )
+    for ds, cands in report["s1_gate"].items():
+        for cand, g in cands.items():
+            print(f"[S1 Gate] {ds:<9} {cand:<18} passed={g['passed']}")
     print(f"\nSaved report -> {out_p}")
     return report
 

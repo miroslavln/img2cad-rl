@@ -170,6 +170,30 @@ class Layer1AndLayer3Test(unittest.TestCase):
             self.assertAlmostEqual(cb.center[2] - 0.5 * cb.extents[2], 0.0, places=4)
         self.assertEqual(compute_3d_obb_iou(cleaned[0], cleaned[1], symmetry_aware=False), 0.0)
 
+    def test_elevated_object_does_not_raise_visible_floor(self) -> None:
+        # Level camera 1.5 m above a small visible floor strip; the only unclipped object is a wall cabinet
+        h, w, f = 100, 120, 100.0
+        k = np.array([[f, 0.0, 60.0], [0.0, f, 50.0], [0.0, 0.0, 1.0]])
+        yy, xx = np.meshgrid(np.arange(h, dtype=np.float64), np.arange(w, dtype=np.float64), indexing="ij")
+        z = np.full((h, w), 3.2)
+        floor = yy >= 97
+        z[floor] = 1.5 * f / (yy[floor] - 50.0)
+        pts = np.stack([(xx - 60.0) / f * z, (yy - 50.0) / f * z, z], axis=-1)
+        normals = np.zeros((h, w, 3))
+        normals[...] = (0.0, 0.0, -1.0)
+        normals[floor] = (0.0, -1.0, 0.0)
+        cabinet = np.zeros((h, w), dtype=bool)
+        cabinet[20:45, 40:80] = True
+        est = build_room_from_point_map(Image.new("RGB", (w, h)), pts, k, normals_cam=normals, object_masks=[cabinet])
+        self.assertLess(est.visible_floor_fraction, 0.08)
+        self.assertAlmostEqual(est.cam_location[2], 1.5, delta=0.05)
+
+        # With no visible floor, a scene that extends well below the cabinet must be flagged
+        normals[...] = (0.0, 0.0, -1.0)
+        est = build_room_from_point_map(Image.new("RGB", (w, h)), pts, k, normals_cam=normals, object_masks=[cabinet])
+        self.assertTrue(est.low_confidence_floor)
+        self.assertGreater(est.cam_location[2], 1.3)
+
     def test_cleanup_preserves_relative_layout(self) -> None:
         # Chair tucked under a table (overlapping boxes), a sunken sofa, and a wall lamp
         boxes = [

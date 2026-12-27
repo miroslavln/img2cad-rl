@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Phase S1.2 Full 80-Scene (50 Hypersim + 30 3D-FRONT) GPU Bake-Off Runner (Supports Sharding: SHARD_INDEX / NUM_SHARDS).
+# Requires S1_GIT_COMMIT (full hash of a PUSHED commit): the run aborts before using the GPU if the code does not match it.
 # Requires /root/.img2cad_s3_env (AWS S3 credentials) and /root/.hf_token (HF token with facebook/sam-3d-objects access).
 set -euo pipefail
+
+: "${S1_GIT_COMMIT:?Set S1_GIT_COMMIT to the full hash of the pushed commit to benchmark}"
 
 export PYTHONUNBUFFERED=1
 export HF_HUB_DISABLE_XET=1
@@ -26,8 +29,14 @@ if [ ! -d /workspace/img2cad-rl ]; then
 fi
 cd /workspace/img2cad-rl
 if [ "${SKIP_GIT_RESET:-0}" != "1" ]; then
-    git fetch origin main && git reset --hard origin/main
+    git fetch origin
+    git reset --hard "$S1_GIT_COMMIT" || { echo "[S1.2 Cloud] ABORT: $S1_GIT_COMMIT is not on origin. Push it first."; exit 1; }
 fi
+if [ "$(git rev-parse HEAD)" != "$S1_GIT_COMMIT" ]; then
+    echo "[S1.2 Cloud] ABORT: code is at $(git rev-parse HEAD), expected $S1_GIT_COMMIT"
+    exit 1
+fi
+git status --short --untracked-files=no
 
 MAIN_PY=$( [ -x /venv/main/bin/python ] && echo /venv/main/bin/python || which python3 )
 echo "[S1.2 Cloud] Shard ${SHARD_INDEX}/${NUM_SHARDS} | Using MAIN_PY=${MAIN_PY}"
@@ -86,6 +95,26 @@ print(f"[S3 Checkpoint] Synced ${SHARD_TAG} after ${stage_tag}")
 PYEOF
 }
 
+# Upload generated geometry so results can be re-scored without a GPU. A and D meshes are the shared Hunyuan3D-2 shapes
+# placed by the boxes in the metadata, so only the shapes are uploaded for those two.
+MESH_UPLOAD_FAILED=0
+sync_meshes_s3() {
+    $MAIN_PY - "$@" << PYEOF || { MESH_UPLOAD_FAILED=1; echo "[S3 Meshes] WARNING: upload failed for: $*"; }
+import os, sys, boto3
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+s3 = boto3.client("s3")
+bucket = os.environ["IMG2CAD_S3_BUCKET"]
+work = Path("${WORK_DIR}")
+files = [p for pattern in sys.argv[1:] for p in sorted(work.glob(pattern)) if p.is_file()]
+if not files:
+    sys.exit(f"no files match {sys.argv[1:]}")
+with ThreadPoolExecutor(8) as pool:
+    list(pool.map(lambda p: s3.upload_file(str(p), bucket, f"${S3_PREFIX}/meshes/{p.relative_to(work).as_posix()}"), files))
+print(f"[S3 Meshes] Uploaded {len(files)} files, {sum(p.stat().st_size for p in files) / 1e9:.2f} GB")
+PYEOF
+}
+
 COMMON_ARGS=(
     --pilot-dir "$BENCH_DIR"
     --work-dir "$WORK_DIR"
@@ -118,6 +147,7 @@ sed -i 's|"./assets/|"/workspace/Orient-Anything/assets/|g' /workspace/Orient-An
 echo "=== [2/7] Running Stage: moge ==="
 $MAIN_PY -u /workspace/img2cad-rl/benchmarks/s1_cloud_runners.py --stage moge "${COMMON_ARGS[@]}"
 sync_progress_s3 "moge"
+sync_meshes_s3 "moge_cache/*.npz"
 
 # ---------------------------------------------------------------------------
 # Stage 3: Isolated transformers==4.49.0 Venv (HY3D + Orient-Anything + MIDI-3D)
@@ -141,6 +171,7 @@ fi
 "$MIDI_VENV/bin/python" -u /workspace/img2cad-rl/benchmarks/s1_cloud_runners.py \
     --stage hy3d_orient "${COMMON_ARGS[@]}" --oa-repo-dir /workspace/Orient-Anything
 sync_progress_s3 "hy3d_orient"
+sync_meshes_s3 "hy3d_shapes/*/*.glb"
 
 echo "=== [3b/7] Running Stage: system_d (D_5dof visible-surface pose solver) ==="
 $MAIN_PY -u /workspace/img2cad-rl/benchmarks/s1_cloud_runners.py --stage system_d "${COMMON_ARGS[@]}"
@@ -161,6 +192,7 @@ fi
 "$MIDI_VENV/bin/python" -u /workspace/img2cad-rl/benchmarks/s1_cloud_runners.py \
     --stage midi "${COMMON_ARGS[@]}" --midi-repo-dir /workspace/MIDI-3D
 sync_progress_s3 "midi"
+sync_meshes_s3 "predictions/B_midi/*/meshes/*.ply"
 
 # ---------------------------------------------------------------------------
 # Stage 6: Isolated SAM 3D Objects Env (Systems C0 & MoGe-2-Calibrated C1)
@@ -236,6 +268,7 @@ LIDRA_SKIP_INIT=true \
     --sam3d-repo-dir /workspace/sam-3d-objects \
     --sam3d-config /workspace/sam-3d-objects/checkpoints/hf/pipeline.yaml
 sync_progress_s3 "sam3d"
+sync_meshes_s3 "predictions/C0_sam3d_raw/*/meshes/*.ply" "predictions/C1_sam3d_cleaned/*/meshes/*.ply"
 
 # ---------------------------------------------------------------------------
 # Stage 7: Shard Evaluation & S3 Upload
@@ -244,4 +277,7 @@ echo "=== [7/7] Running Unified S1.2 Evaluation on ${SHARD_TAG} ==="
 $MAIN_PY -u /workspace/img2cad-rl/benchmarks/s1_cloud_runners.py --stage evaluate "${COMMON_ARGS[@]}"
 sync_progress_s3 "evaluate_complete"
 
+if [ "$MESH_UPLOAD_FAILED" = "1" ]; then
+    echo "MESH_UPLOAD_INCOMPLETE: copy ${WORK_DIR} off this machine before destroying it"
+fi
 echo "ALL_S1_SHARD_STAGES_COMPLETE (${SHARD_TAG})"
