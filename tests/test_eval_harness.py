@@ -21,6 +21,7 @@ import sys
 import unittest
 
 import numpy as np
+from PIL import Image
 import trimesh
 
 REPO = Path(__file__).resolve().parents[1]
@@ -33,7 +34,8 @@ from benchmarks.eval_editability import (
     evaluate_scripted_edits,
 )
 from benchmarks.run_s1_bakeoff import compute_paired_bootstrap_margins
-from benchmarks.s1_cloud_runners import evaluate_s1_gate
+from benchmarks.s1_cloud_runners import MIRA_UNSEEN_ROOMS, evaluate_s1_gate, systems_trained_on_3dfront_scenes
+from benchmarks.s1_mira_stage import camera_gl_to_world, camera_points_square, pad_to_square
 from benchmarks.eval_recon import (
     OrientedBox3D,
     Sim3Transform,
@@ -241,14 +243,57 @@ class S1StatisticsTest(unittest.TestCase):
 
     def test_gate_rejects_c1_that_loses_a_fifth_of_c0_and_never_passes_missing_data(self) -> None:
         sids = [f"room_{i}" for i in range(8)]
-        f1 = {"A_phase13_7b": 0.03, "B_midi": 0.05, "C0_sam3d_raw": 0.30, "C1_sam3d_cleaned": 0.30}
-        good = {"A_phase13_7b": 0.06, "B_midi": 0.12, "C0_sam3d_raw": 0.50, "C1_sam3d_cleaned": 0.49}
+        f1 = {"A_phase13_7b": 0.03, "B_midi": 0.05, "C0_sam3d_raw": 0.30, "C1_sam3d_cleaned": 0.30, "E_mira": 0.30}
+        good = {"A_phase13_7b": 0.06, "B_midi": 0.12, "C0_sam3d_raw": 0.50, "C1_sam3d_cleaned": 0.49, "E_mira": 0.50}
         gate = lambda iou, f: evaluate_s1_gate(compute_paired_bootstrap_margins(self._records(iou, f, sids)))  # noqa: E731
         self.assertTrue(gate(good, f1)["C1_sam3d_cleaned"]["passed"])
         self.assertFalse(gate({**good, "C1_sam3d_cleaned": 0.40}, f1)["C1_sam3d_cleaned"]["passed"])
         self.assertIsNone(gate(good, f1)["D_5dof"]["passed"])
         no_midi = {k: v for k, v in good.items() if k != "B_midi"}
         self.assertIsNone(gate(no_midi, f1)["C1_sam3d_cleaned"]["passed"])
+        no_mira = {k: v for k, v in good.items() if k != "E_mira"}
+        self.assertIsNone(gate(no_mira, f1)["C1_sam3d_cleaned"]["passed"])
+
+        # Losing clearly to Mira-Scene fails the gate, unless Mira-Scene trained on the test scenes
+        strong_mira = {**good, "E_mira": 0.65}
+        self.assertFalse(gate(strong_mira, f1)["C1_sam3d_cleaned"]["passed"])
+        self.assertTrue(gate(strong_mira, f1)["E_mira"]["passed"])
+        boot = compute_paired_bootstrap_margins(self._records(strong_mira, f1, sids))
+        excluded = evaluate_s1_gate(boot, excluded=["E_mira"])
+        self.assertTrue(excluded["C1_sam3d_cleaned"]["passed"])
+        self.assertNotIn("E_mira", excluded)
+
+    def test_mira_counts_on_3dfront_only_when_every_room_is_unseen(self) -> None:
+        clean = ["3dfront_" + r.replace("/", "__") for r in MIRA_UNSEEN_ROOMS[:3]]
+        self.assertEqual(systems_trained_on_3dfront_scenes(clean + ["hypersim_ai_001_001_cam_00_f0000"]), ())
+        seen = "3dfront_deaa4ac0-8d13-423f-930f-78fb25825e8d__Bedroom-5088"
+        self.assertEqual(systems_trained_on_3dfront_scenes([*clean, seen]), ("E_mira",))
+
+    def test_mira_inputs_keep_side_objects_and_the_shared_point_map(self) -> None:
+        # Camera 1.5 m up, looking along world +y; OpenCV axes (x right, y down, z forward) as columns
+        c2w = np.eye(4)
+        c2w[:3, :3] = np.array([[1, 0, 0], [0, 0, 1], [0, -1, 0]], dtype=float)
+        c2w[:3, 3] = [0.3, -2.0, 1.5]
+        h, w, f = 60, 80, 70.0
+        yy, xx = np.mgrid[0:h, 0:w] + 0.5
+        cv = np.stack([(xx - w / 2) / f * 4.0, (yy - h / 2) / f * 4.0, np.full((h, w), 4.0)], -1)
+        world = cv @ c2w[:3, :3].T + c2w[:3, 3]
+        valid = np.ones((h, w), bool)
+        valid[0, 0], world[0, 0] = False, np.nan
+
+        mask = np.zeros((h, w), np.uint8)
+        mask[20:40, :6] = 255  # object at the far left, which a centre crop would remove
+        sq = np.asarray(pad_to_square(Image.fromarray(mask), Image.Resampling.NEAREST)) > 0
+        self.assertAlmostEqual(sq.mean(), (mask > 0).mean() * h / w, delta=0.002)
+
+        pts, ok = camera_points_square(world, valid, c2w)
+        self.assertTrue(np.isfinite(pts).all())
+        self.assertFalse(ok[0].any())  # padding
+        self.assertTrue((pts[ok][:, 2] < 0).all())  # OpenGL: in front of the camera is -z
+        back = pts[sq & ok] @ camera_gl_to_world(c2w)[:3, :3].T + camera_gl_to_world(c2w)[:3, 3]
+        truth = world[mask > 0]
+        np.testing.assert_allclose(back.min(0), truth.min(0), atol=1e-3)
+        np.testing.assert_allclose(back.max(0), truth.max(0), atol=1e-3)
 
 
 class EditabilityAndRelightingHarnessTest(unittest.TestCase):

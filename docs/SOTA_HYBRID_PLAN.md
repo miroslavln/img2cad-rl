@@ -78,6 +78,7 @@ Stochastic systems use 3 seeds and report mean ± std (in S1, on a fixed 20-scen
 | :--- | :--- | :--- |
 | **`SAM 3D Objects`** (Meta, Nov 2025) | Main baseline (**raw output**) and backbone candidate | Officially needs ≥32 GB VRAM (peaked at 24.4 GB without texture baking); gated checkpoint access. `SAM License` requires acknowledgement in publications and carries its terms to redistributed derivatives (check before releasing weights or commercial use) |
 | **`MIDI`** (CVPR 2025) | Multi-object baseline | Trained on `3D-FRONT`; normalized scale; texture is a separate stage |
+| **`Mira-Scene`** (VAST, Sep 2026) | Strongest released baseline for layout | MIT code and weights, but its mesh step uses `SAM 3D Objects` weights (`SAM License`). Its paper reports 3D box IoU `0.727` vs `0.520` for `SAM 3D` on BlendSwap and `0.694` vs `0.596` on 3D-Future Scene, with its own scoring. **Trained on 582 of the 619 houses in `MIDI`'s `3D-FRONT` test split**, so on `3D-FRONT` it is only a fair comparison on the 51 test rooms in the other houses |
 | **Phase 13** (`7B`, token-guessed layout) | Internal baseline | Its `0.2470` is a dev-set score from renders where imported assets could not rotate; re-run with the fix. It was also trained under the bug, so it may have learned to ignore yaw |
 
 **Alignment rule:** `MIDI` output is not metric, so apply the same similarity alignment (rotation, translation, one global scale) to *every* system before computing 3D metrics. Report unaligned metric error separately, only for systems that predict metric scale.
@@ -125,6 +126,7 @@ Same `Hypersim` + `3D-FRONT` scenes and same input masks where a system accepts 
 | C0 | `SAM 3D Objects`, raw output |
 | C1 | `SAM 3D Objects` + contact/extent cleanup |
 | D | `MoGe-2` + `Hunyuan3D-2` + `Orient Anything` + pose solver (5 and 7 DoF) |
+| E | `Mira-Scene` (Sep 2026; added 2026-12-27, after the pilot) |
 
 1. **Pilot (10 scenes, 3 seeds) — COMPLETED (2026-12-27, `$3.05` on `RTX 6000 Ada 48GB`):**
    - **Measured 10-scene `Hypersim` test-split results (`54` objects × `3` seeds = `180` reconstructions, permanently excluded via `outputs/s0_audit/s1_pilot_scene_ids.json`):**
@@ -143,11 +145,11 @@ Same `Hypersim` + `3D-FRONT` scenes and same input masks where a system accepts 
      - **Floor height fixed:** when less than 8% of the floor was visible, the lowest *unclipped* object replaced a correct floor plane, and in two scenes that object was a wall cabinet or lamp. Objects can now lower the floor but not raise it. With local `MoGe-2` ViT-B, `ai_001_010` goes from `0.35 m` to `1.53 m` (true `1.55 m`) and `ai_022_001` from `0.35 m` to `2.39 m` (true `1.81 m`; still wrong because gravity there is unreliable, so it is flagged low-confidence). The other 8 are unchanged. The `pose_solver.py` Z-bounds do not invert as an earlier draft said: `z0_init` is never below the support height, which is always 0.
      - **Benchmark staging status:** `50` held-out `Hypersim` **views of `23` rooms** are staged locally, disjoint from the 600 S3 IDs, 12 `Nano Banana v2` scenes, and 10 pilot scenes. Views of one room are not independent, so confidence intervals average per room and resample rooms: expect them to shrink to about `0.66×` of the pilot's, not `0.35×`. `MIDI`'s public `3D-FRONT` test split (`datasets/huanngzh/3D-Front`) has been verified; its `30` scenes still need staging.
      - **Gate status: not passed.** `C1` meets the Box IoU conditions, but its visible F-score and all `3D-FRONT` results are missing.
-2. **Full run (50 `Hypersim` + 30 `3D-FRONT`):** one seed everywhere, three seeds on a fixed 20-scene subset (`System A` on the 20-scene subset only; `System D` with `5-DoF` only; `MIDI` at its default 50 steps, not the pilot's 35). Launch with `S1_GIT_COMMIT` set to a pushed commit; the script aborts if the code does not match. Skip textures; no S1 metric uses them. A and D share the same `Hunyuan3D-2` shapes.
+2. **Full run (50 `Hypersim` + 30 `3D-FRONT`):** one seed everywhere, three seeds on a fixed 20-scene subset (`System A` on the 20-scene subset only; `System D` with `5-DoF` only; `MIDI` at its default 50 steps, not the pilot's 35; `E` on every scene, with the shared masks and `MoGe-2` depth, photos padded instead of cropped, and the placement solver from its own evaluation script). **Smoke-test `E` on one scene first:** its networks have not been run here yet. Launch with `S1_GIT_COMMIT` set to a pushed commit; the script aborts if the code does not match. Skip textures; no S1 metric uses them. A and D share the same `Hunyuan3D-2` shapes.
 
 **Primary metrics:** 3D box IoU and scene F-score (visible-surface on `Hypersim`, full on `3D-FRONT`), plus yaw error on `3D-FRONT`. **Mask IoU is diagnostic only:** D optimizes it directly, and a wrong depth/scale pair can still match a silhouette.
 
-**Go:** C1 or D beats A and B on both primary metrics by more than the margin†, **and** is no worse than C0 (raw `SAM 3D Objects`) within its separate, tighter margin†. The report computes this per benchmark (`s1_gate`); missing data never counts as a pass.
+**Go:** C1, D or E beats A and B on both primary metrics by more than the margin†, **and** is no worse than the best open systems, C0 (raw `SAM 3D Objects`) and E (`Mira-Scene`), within the separate, tighter margin†. On `3D-FRONT`, E counts only if every scored room is listed in `benchmarks/mira_unseen_3dfront_rooms.json` (the 51 `MIDI` test rooms in houses absent from E's released training index); otherwise it is reported but is neither a candidate nor a reference. The first 30 staged rooms were all in E's training houses and are being replaced from that list. The report computes this per benchmark (`s1_gate`); missing data never counts as a pass.
 - **C1 wins or ties D:** use `SAM 3D Objects`; drop the custom solver except contact/extent cleanup. If C1 does not beat C0, drop the cleanup too, apart from what physics validity needs. The S3 cache then holds the wrong asset type, which S3b checks.
 - **D wins:** keep `Hunyuan3D-2` + `Orient Anything` + the better of the 5/7-DoF solvers (reusing the audited S3 `.glb` cache directly).
 - **Neither wins:** stop. Diagnose by swapping in ground-truth camera, masks, and depth one at a time.
@@ -185,12 +187,12 @@ Remaining Vast.ai credit: **$28.32** as of 2026-12-27 (after the **$3.05** S1.1 
 | :--- | :--- | :---: | :---: |
 | S0 | Local audit, yaw fix, name-exploit fix, harness *(completed)* | 0 | $0 |
 | S1.1 Pilot | Setup + 10 `Hypersim` scenes × 3 seeds × 6 variants *(completed)* | 4.9 | **$3.05** *(spent)* |
-| S1.2 Full | 80 scenes (`120` runs for B/C/D_5dof, `60` runs for A, measured timings below) | ~10 | ~$5.8–6.4 |
+| S1.2 Full | 80 scenes (`120` runs for B/C/D_5dof/E, `60` runs for A; timings measured below, except E: ~1.5 h assumed) | ~11.5 | ~$6.7–7.4 |
 | S2 | Ablations + partial occluded regeneration | ~3–4 | ~$2–2.5 |
 | S3a | 50 scenes × 3 seeds × `K=4` × 3 turns = 1,800 renders | ~7–8 | ~$4–5 |
 | S3b | SFT ~1 h + 2-turn GRPO ~5 h + held-out eval ~5–6 h | ~11–12 | ~$6.5–7.5 |
 | *(Contingency)* | Only if C1 wins S1 *and* the S3b transfer check fails (`SAM 3D` @ `7.4 s/obj`) | *(~3.1)* | *(~$1.9)* |
-| **Total S1–S3b** | *(including $3.05 spent on S1.1)* | **~36–39** *(+3.1 if re-cached)* | **~$21.4–24.5** *(~$23.3–26.4 w/ re-cache)* |
+| **Total S1–S3b** | *(including $3.05 spent on S1.1)* | **~37.5–40.5** *(+3.1 if re-cached)* | **~$22.3–25.5** *(~$24.2–27.4 w/ re-cache)* |
 | S4 gate | 48 GB GPU (`32B` zero-shot + Best-of-*K*) | ~4 | ~$2.5 *(within remaining credit)* |
 | S4 training | See `NEXT_GEN_32B_ARCHITECTURE.md` §7 | — | **Not funded in current credit** |
 
@@ -202,7 +204,7 @@ Remaining Vast.ai credit: **$28.32** as of 2026-12-27 (after the **$3.05** S1.1 
   - `System A` (`Phase 13 7B` Unsloth 4-bit): **`13.9 s/scene`** incremental VLM (`~0.25 h` on the 20-scene × 3-seed subset).
   - `System B` (`MIDI-3D`, `35` steps): **`16.6 s/object`** (`89.6 s/scene` at 5.4 objs). At 50 steps, estimate `~24 s/object`, `~3.6 h` for 120 scene-runs.
   - `Systems C0 & C1` (`SAM 3D Objects`, shape + vertex color, `24.4 GB` peak VRAM): **`7.4 s/object`** (`40.1 s/scene` at 5.4 objs → `~1.15 h` for 120 scene-runs; also cuts a potential 600-photo S3b re-cache from `~5 h` down to `~3.1 h` / `~$1.90`!).
-- **Budget headroom improved after pilot:** Because `SAM 3D Objects` runs in `7.4 s/object` (`3.4×` faster than `Hunyuan3D-2`) and `System A` + `D_7dof` are pruned early, **$28.32** remaining credit comfortably covers S1.2 (`~$6.1`), S2 (`~$2.3`), S3a (`~$4.5`), S3b (`~$7.0`), **and** the `$1.9` S3b `SAM 3D` re-cache contingency if needed (`~$5–8` buffer remaining).
+- **Budget headroom improved after pilot:** Because `SAM 3D Objects` runs in `7.4 s/object` (`3.4×` faster than `Hunyuan3D-2`) and `System A` + `D_7dof` are pruned early, **$28.32** remaining credit comfortably covers S1.2 (`~$7`), S2 (`~$2.3`), S3a (`~$4.5`), S3b (`~$7.0`), **and** the `$1.9` S3b `SAM 3D` re-cache contingency if needed (`~$3–6` buffer remaining).
 - Main uncosted item: engineering time, primarily the S3b two-turn rollout loop and `3D-FRONT` / CC0 `.blend` staging.
 
 ---
@@ -226,6 +228,7 @@ Remaining Vast.ai credit: **$28.32** as of 2026-12-27 (after the **$3.05** S1.1 
 - `SAM 3D Objects`: [paper](https://arxiv.org/abs/2511.16624), [code](https://github.com/facebookresearch/sam-3d-objects)
 - `Orient Anything`: [paper](https://arxiv.org/abs/2412.18605), [code](https://github.com/SpatialVision/Orient-Anything), [V2 code](https://github.com/SpatialVision/Orient-Anything-V2)
 - `MoGe`: [paper](https://arxiv.org/abs/2410.19115), [code](https://github.com/microsoft/MoGe)
+- `Mira-Scene`: [paper](https://arxiv.org/abs/2609.23796), [code](https://github.com/VAST-AI-Research/Mira-Scene), [weights](https://huggingface.co/Yang-Tian/Mira-Scene)
 - `MIDI`: [paper](https://arxiv.org/abs/2412.03558), [code and test split](https://github.com/VAST-AI-Research/MIDI-3D)
 - `Hypersim`: [code and data notes](https://github.com/apple/ml-hypersim)
 - `CAST`: [paper](https://arxiv.org/abs/2502.12894), [project page](https://sites.google.com/view/cast4), [unofficial code](https://github.com/FishWoWater/CAST)

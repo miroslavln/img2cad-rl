@@ -1,4 +1,4 @@
-"""Phase S1 Full 5-System GPU Bake-Off Stage Runners (`A`, `B: MIDI`, `C0/C1: SAM 3D`, `D: MoGe-2 + HY3D + OA`).
+"""Phase S1 GPU Bake-Off Stage Runners (`A`, `B: MIDI`, `C0/C1: SAM 3D`, `D: MoGe-2 + HY3D + OA`, `E: Mira-Scene`).
 
 Designed for zero dependency clashes and crash-safe resumability across isolated environments on a `>=32 GB`
 Ada/Ampere GPU node (e.g. `RTX 6000 Ada 48GB` / `RTX A6000 48GB` / `A40 48GB`):
@@ -12,6 +12,7 @@ Ada/Ampere GPU node (e.g. `RTX 6000 Ada 48GB` / `RTX A6000 48GB` / `A40 48GB`):
   - `--stage midi`        : Official `VAST-AI/MIDI-3D` multi-object diffusion baseline across seeds (`is_metric=False`).
   - `--stage sam3d`       : Official `facebook/sam-3d-objects` raw output (`C0`) + `cleanup_contact_and_extents` (`C1`)
                             across seeds (`is_metric=True`).
+  - `--stage mira`        : Released `VAST-AI-Research/Mira-Scene` code and weights (`E`), see `benchmarks/s1_mira_stage.py`.
   - `--stage evaluate`    : Unified `Sim(3)` + unaligned evaluation (`benchmarks/eval_recon.py`), `Hypersim` tilt-shift
                             visible-surface raycasting, shared-room Blender 4.2 Cycles physics verification, paired
                             bootstrap 95% CIs, empirical margins†, and S1 Gate evaluation.
@@ -27,7 +28,7 @@ import os
 from pathlib import Path
 import sys
 import time
-from typing import Any, Optional, Sequence
+from typing import Any, Iterable, Optional, Sequence
 
 import numpy as np
 from PIL import Image
@@ -948,14 +949,28 @@ def _summarize_per_scene_records(
     return {"system_summaries": summaries, "bootstrap_and_margins": bootstrap}
 
 
-# Superiority over A and B: locked from the S1.1 pilot. Non-inferiority to C0: about 10% of C0's pilot score, because the
+# Mira-Scene trained on 582 of the 619 houses in MIDI's 3D-FRONT test split; these rooms are in the other houses
+MIRA_UNSEEN_ROOMS = json.loads((REPO_ROOT / "benchmarks" / "mira_unseen_3dfront_rooms.json").read_text(encoding="utf-8"))["rooms"]
+
+
+def systems_trained_on_3dfront_scenes(scene_ids: Iterable[str]) -> tuple[str, ...]:
+    """Return `E_mira` if any scored 3D-FRONT room is in a house from Mira-Scene's training data."""
+    unseen = {"3dfront_" + r.replace("/", "__") for r in MIRA_UNSEEN_ROOMS}
+    return ("E_mira",) if any(s.startswith("3dfront_") and s not in unseen for s in scene_ids) else ()
+
+
+# Superiority over A and B: locked from the S1.1 pilot. Non-inferiority to C0 and E: about 10% of C0's pilot score, because the
 # superiority margins would let a system lose a quarter of C0's Box IoU and still count as "no worse".
 SUPERIORITY_MARGINS = {"aligned_mean_box_iou": 0.127, "vis_fscore_5cm": 0.167}
 NON_INFERIORITY_MARGINS = {"aligned_mean_box_iou": 0.05, "vis_fscore_5cm": 0.03}
 
 
-def evaluate_s1_gate(bootstrap: dict[str, Any]) -> dict[str, Any]:
-    """Check `C1` and `D_5dof` against the plan's S1 gate. Missing comparisons are reported as `None`, never as a pass."""
+def evaluate_s1_gate(bootstrap: dict[str, Any], excluded: Sequence[str] = ()) -> dict[str, Any]:
+    """Check each backbone candidate against the plan's S1 gate: beat A and B, and be no worse than the best open systems.
+
+    Missing comparisons are reported as `None`, never as a pass. `excluded` systems trained on the test scenes, so they are
+    neither candidates nor references.
+    """
     pairs = bootstrap.get("paired_bootstrap_95ci", {})
 
     def diff(cand: str, base: str, metric: str) -> Optional[tuple[float, float]]:
@@ -967,15 +982,20 @@ def evaluate_s1_gate(bootstrap: dict[str, Any]) -> dict[str, Any]:
         return (-rev["mean_diff"], -rev["ci95_high"]) if rev else None
 
     out: dict[str, Any] = {}
-    for cand in ("C1_sam3d_cleaned", "D_5dof"):
+    for cand in ("C1_sam3d_cleaned", "D_5dof", "E_mira"):
+        if cand in excluded:
+            continue
         checks: dict[str, Optional[bool]] = {}
         for metric, margin in SUPERIORITY_MARGINS.items():
             for base in ("A_phase13_7b", "B_midi"):
                 d = diff(cand, base, metric)
                 checks[f"beats_{base}:{metric}"] = None if d is None else bool(d[0] > margin and d[1] > 0.0)
         for metric, margin in NON_INFERIORITY_MARGINS.items():
-            d = diff(cand, "C0_sam3d_raw", metric)
-            checks[f"no_worse_than_C0:{metric}"] = None if d is None else bool(d[1] > -margin)
+            for ref in ("C0_sam3d_raw", "E_mira"):
+                if ref == cand or ref in excluded:
+                    continue
+                d = diff(cand, ref, metric)
+                checks[f"no_worse_than_{ref}:{metric}"] = None if d is None else bool(d[1] > -margin)
         vals = list(checks.values())
         passed = False if False in vals else (None if None in vals else True)
         out[cand] = {"passed": passed, "checks": checks}
@@ -992,6 +1012,7 @@ def _finalize_s1_report(
     hs_block = _summarize_per_scene_records(per_scene_by_system, dataset_filter="hypersim")
     tf_block = _summarize_per_scene_records(per_scene_by_system, dataset_filter="3d_front")
 
+    trained = systems_trained_on_3dfront_scenes({sid for by_sid in per_scene_by_system.values() for sid in by_sid})
     ov_sum = overall["system_summaries"]
     report = {
         "dataset": benchmark_name,
@@ -1004,8 +1025,9 @@ def _finalize_s1_report(
         },
         "s1_gate": {
             "hypersim": evaluate_s1_gate(hs_block["bootstrap_and_margins"]),
-            "3d_front": evaluate_s1_gate(tf_block["bootstrap_and_margins"]),
+            "3d_front": evaluate_s1_gate(tf_block["bootstrap_and_margins"], excluded=trained),
         },
+        "excluded_from_3d_front_gate": list(trained),
         "per_scene_results": per_scene_by_system,
     }
     out_p.write_text(json.dumps(report, indent=2), encoding="utf-8")
@@ -1241,7 +1263,7 @@ def run_stage_merge_shards(work_dir: Path, seeds: Sequence[int], out_report_name
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Phase S1 Isolated Cloud Bake-Off Stage Runner")
-    parser.add_argument("--stage", required=True, choices=("moge", "hy3d_orient", "system_d", "system_a", "midi", "sam3d", "evaluate", "merge_shards"))
+    parser.add_argument("--stage", required=True, choices=("moge", "hy3d_orient", "system_d", "system_a", "midi", "sam3d", "mira", "evaluate", "merge_shards"))
     parser.add_argument("--pilot-dir", type=Path, default=Path("/workspace/s1_full_benchmark"))
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--seeds", type=str, default="0,1,2")
@@ -1258,6 +1280,9 @@ def main() -> None:
     parser.add_argument("--midi-repo-dir", type=Path, default=Path("/workspace/MIDI-3D"))
     parser.add_argument("--sam3d-repo-dir", type=Path, default=Path("/workspace/sam-3d-objects"))
     parser.add_argument("--sam3d-config", type=Path, default=Path("/workspace/sam-3d-objects/checkpoints/hf/pipeline.yaml"))
+    parser.add_argument("--mira-repo-dir", type=Path, default=Path("/workspace/Mira-Scene"))
+    parser.add_argument("--mira-ckpt-dir", type=Path, default=Path("/workspace/checkpoints/mira-scene/pipeline"))
+    parser.add_argument("--sam3d-python", type=Path, default=Path("/workspace/venvs/sam3d/bin/python"))
     args = parser.parse_args()
 
     seeds = [int(s.strip()) for s in args.seeds.split(",") if s.strip()]
@@ -1315,6 +1340,22 @@ def main() -> None:
             seeds=seeds,
             sam3d_repo_dir=args.sam3d_repo_dir,
             ckpt_config_path=args.sam3d_config,
+            shard_index=args.shard_index,
+            num_shards=args.num_shards,
+            subset_multi_seed_only=args.subset_multi_seed_only,
+        )
+    elif args.stage == "mira":
+        from benchmarks.s1_mira_stage import run_stage_mira
+
+        run_stage_mira(
+            args.pilot_dir,
+            args.work_dir,
+            seeds=seeds,
+            mira_repo_dir=args.mira_repo_dir,
+            mira_ckpt_dir=args.mira_ckpt_dir,
+            sam3d_python=args.sam3d_python,
+            sam3d_repo_dir=args.sam3d_repo_dir,
+            sam3d_config=args.sam3d_config,
             shard_index=args.shard_index,
             num_shards=args.num_shards,
             subset_multi_seed_only=args.subset_multi_seed_only,

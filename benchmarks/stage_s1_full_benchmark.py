@@ -19,12 +19,15 @@ from __future__ import annotations
 
 import argparse
 import csv
+import http.client
 import io
 import json
 import math
 from pathlib import Path
+import pickle
 import sys
 import tarfile
+import time
 from typing import Any
 import urllib.request
 import zipfile
@@ -53,6 +56,44 @@ from benchmarks.stage_hypersim_pilot import (
     _load_camera_proj_map,
     _read_h5_dataset,
 )
+
+MIRA_UNSEEN_ROOMS = json.loads(Path(__file__).with_name("mira_unseen_3dfront_rooms.json").read_text(encoding="utf-8"))["rooms"]
+
+
+class _ResumingStream(io.RawIOBase):
+    """Forward-only HTTP reader that reconnects where it stopped, for archives that take hours to stream."""
+
+    def __init__(self, url: str) -> None:
+        self.url, self.pos, self.resp, self.size = url, 0, None, None
+        self.t0 = self.logged = time.time()
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, n: int = -1) -> bytes:
+        for attempt in range(60):
+            if self.size is not None and self.pos >= self.size:
+                return b""
+            try:
+                if self.resp is None:
+                    req = urllib.request.Request(self.url, headers={"User-Agent": "python", "Range": f"bytes={self.pos}-"})
+                    self.resp = urllib.request.urlopen(req, timeout=60)
+                    if self.resp.status != 206:
+                        raise RuntimeError(f"server ignored the range request (HTTP {self.resp.status})")
+                    self.size = int(self.resp.headers["Content-Range"].split("/")[-1])
+                data = self.resp.read(n if n > 0 else 1 << 20)
+                if data:
+                    self.pos += len(data)
+                    if time.time() - self.logged > 300:
+                        self.logged = time.time()
+                        print(f"    ... {self.pos / 1e9:.2f}/{self.size / 1e9:.2f} GB, {(self.logged - self.t0) / 60:.0f} min", flush=True)
+                    return data
+            except (OSError, http.client.HTTPException) as e:
+                print(f"    ... reconnecting at {self.pos / 1e9:.2f} GB ({type(e).__name__})", flush=True)
+            self.resp = None
+            time.sleep(min(60, 2 + 3 * attempt))
+        raise OSError(f"gave up on {self.url} at byte {self.pos}")
+
 
 PILOT_IDS_PATH = REPO_ROOT / "outputs" / "s0_audit" / "s1_pilot_scene_ids.json"
 
@@ -454,7 +495,9 @@ def stage_30_3dfront_scenes(out_dir: Path, target_scenes: int = 30, max_objects:
     test_rooms = json.loads(Path(hf_hub_download("huanngzh/3D-Front", "midi_test_room_ids.json", repo_type="dataset")).read_text())
     test_furn = json.loads(Path(hf_hub_download("huanngzh/3D-Front", "midi_test_furniture_ids.json", repo_type="dataset")).read_text())
     validate_midi_3dfront_test_ids(test_rooms, all_rooms)
-    furn_by_room = {rm: flist for rm, flist in zip(test_rooms, test_furn)}
+    # Only houses absent from Mira-Scene's training data, so that every S1 system is held out on 3D-FRONT
+    allowed = set(MIRA_UNSEEN_ROOMS)
+    furn_by_room = {rm: flist for rm, flist in zip(test_rooms, test_furn) if rm in allowed}
 
     scenes_root = out_dir / "scenes"
     spot_p = REPO_ROOT / "outputs" / "s0_audit" / "3dfront_front_axis_spotcheck.png"
@@ -463,6 +506,7 @@ def stage_30_3dfront_scenes(out_dir: Path, target_scenes: int = 30, max_objects:
             json.loads(mp.read_text(encoding="utf-8"))
             for mp in sorted(scenes_root.glob("3dfront_*/scene_meta.json"))
         ]
+        cached_3df = [s for s in cached_3df if s["midi_room_id"] in allowed]
         if len(cached_3df) >= target_scenes:
             cached_3df = cached_3df[:target_scenes]
             validate_midi_3dfront_test_ids([s["midi_room_id"] for s in cached_3df], all_rooms)
@@ -537,8 +581,13 @@ def stage_30_3dfront_scenes(out_dir: Path, target_scenes: int = 30, max_objects:
             selected_order.append(rm_key)
             print(f"  [Render buffered {len(selected_order):2d}/{want_candidates}] {rm_key} (view={v_id}, visible_objs={len(good_k)})")
 
-    with urllib.request.urlopen(urllib.request.Request(url_r, headers={"User-Agent": "python"}), timeout=45) as resp:
-        with tarfile.open(fileobj=resp, mode="r|gz") as tf:
+    render_cache = out_dir / "3dfront_candidate_renders.pkl"  # written by this script only; saves an hour on a rerun
+    seen_allowed: set[str] = set()
+    if render_cache.exists():
+        selected_order, cand_renders = pickle.loads(render_cache.read_bytes())
+        print(f"[S1.2 3D-FRONT] Loaded {len(selected_order)} candidate rooms from {render_cache}")
+    else:
+        with tarfile.open(fileobj=_ResumingStream(url_r), mode="r|gz") as tf:
             for member in tf:
                 if not member.isfile():
                     continue
@@ -550,9 +599,11 @@ def stage_30_3dfront_scenes(out_dir: Path, target_scenes: int = 30, max_objects:
                 if cur_room is not None and rm_key != cur_room:
                     _try_accept_room(cur_room, cur_buf)
                     cur_buf = {}
-                    if len(selected_order) >= want_candidates:
+                    if len(selected_order) >= want_candidates or len(seen_allowed) == len(allowed):
                         break
                 cur_room = rm_key
+                if rm_key in allowed:
+                    seen_allowed.add(rm_key)
                 if rm_key in furn_by_room and (
                     fname == "meta.json" or fname.startswith(("rerender_000", "semantic_000"))
                 ):
@@ -561,6 +612,10 @@ def stage_30_3dfront_scenes(out_dir: Path, target_scenes: int = 30, max_objects:
                         cur_buf[fname] = fobj.read()
             if len(selected_order) < want_candidates and cur_room is not None and cur_buf:
                 _try_accept_room(cur_room, cur_buf)
+        render_cache.write_bytes(pickle.dumps((selected_order, cand_renders)))
+    print(f"[S1.2 3D-FRONT] {len(selected_order)} of {len(allowed)} allowed rooms qualify", flush=True)
+    if len(selected_order) < target_scenes:
+        raise RuntimeError(f"Only {len(selected_order)} rooms qualify, {target_scenes} needed; not streaming the 13 GB mesh archive.")
 
     # Pass 2: stream 3D-FRONT-TEST-SCENE.tar.gz and extract ONLY the .glb files for buffered rooms!
     wanted_set = set(selected_order)
@@ -570,8 +625,13 @@ def stage_30_3dfront_scenes(out_dir: Path, target_scenes: int = 30, max_objects:
     url_s = hf_hub_url("huanngzh/3D-Front", "3D-FRONT-TEST-SCENE.tar.gz", repo_type="dataset")
     print(f"[S1.2 3D-FRONT] Streaming 3D-FRONT-TEST-SCENE.tar.gz for {len(wanted_set)} buffered rooms ...")
     last_seen_rm: str | None = None
-    with urllib.request.urlopen(urllib.request.Request(url_s, headers={"User-Agent": "python"}), timeout=60) as resp:
-        with tarfile.open(fileobj=resp, mode="r|gz") as tf:
+    glb_cache = out_dir / "3dfront_candidate_glbs.pkl"  # written by this script only; saves hours on a rerun
+    cached_glbs = pickle.loads(glb_cache.read_bytes()) if glb_cache.exists() else None
+    if cached_glbs is not None and cached_glbs[0] == selected_order:
+        glbs_by_room = cached_glbs[1]
+        print(f"[S1.2 3D-FRONT] Loaded meshes from {glb_cache}")
+    else:
+        with tarfile.open(fileobj=_ResumingStream(url_s), mode="r|gz") as tf:
             for member in tf:
                 if not member.isfile() or not member.name.endswith(".glb"):
                     continue
@@ -589,6 +649,7 @@ def stage_30_3dfront_scenes(out_dir: Path, target_scenes: int = 30, max_objects:
                         fobj = tf.extractfile(member)
                         if fobj is not None:
                             glbs_by_room[rm_key][fname] = fobj.read()
+        glb_cache.write_bytes(pickle.dumps((selected_order, glbs_by_room)))
 
     # Build final 30 3D-FRONT staged scenes + front-axis visual spot-check thumbnails
     rot_x90 = np.array(
@@ -823,9 +884,13 @@ def main() -> None:
     parser.add_argument("--out-dir", type=Path, default=REPO_ROOT / "outputs" / "s1_full_benchmark")
     parser.add_argument("--hypersim-count", type=int, default=50)
     parser.add_argument("--front3d-count", type=int, default=30)
+    parser.add_argument("--front3d-only", action="store_true", help="Stage only the 3D-FRONT rooms, without writing a manifest")
     args = parser.parse_args()
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
+    if args.front3d_only:
+        stage_30_3dfront_scenes(args.out_dir, target_scenes=args.front3d_count)
+        return
     hs_scenes = stage_50_hypersim_scenes(args.out_dir, target_scenes=args.hypersim_count)
     tf_scenes = stage_30_3dfront_scenes(args.out_dir, target_scenes=args.front3d_count)
 

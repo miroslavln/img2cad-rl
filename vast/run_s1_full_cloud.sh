@@ -271,12 +271,63 @@ sync_progress_s3 "sam3d"
 sync_meshes_s3 "predictions/C0_sam3d_raw/*/meshes/*.ply" "predictions/C1_sam3d_cleaned/*/meshes/*.ply"
 
 # ---------------------------------------------------------------------------
+# Stage 6b: System E (Mira-Scene). Runs last, and a failure here must not lose the other systems' results.
+# ---------------------------------------------------------------------------
+echo "=== [6b/7] Setting up & running System E (Mira-Scene) ==="
+MIRA_FAILED=0
+MIRA_DIR="/workspace/Mira-Scene"
+MIRA_VENV="/workspace/venvs/mira_ccm"
+MIRA_CKPT="/workspace/checkpoints/mira-scene"
+MIRA_COMMIT="ddfe6de1d2ed1d23745b8852d70fcd515693d856"
+run_mira() (
+    set -e
+    if [ ! -d "$MIRA_DIR/.git" ]; then
+        git clone https://github.com/VAST-AI-Research/Mira-Scene.git "$MIRA_DIR"
+    fi
+    git -C "$MIRA_DIR" checkout -q "$MIRA_COMMIT"
+    if [ ! -f "$MIRA_VENV/.ready" ]; then
+        uv venv --allow-existing "$MIRA_VENV" --python 3.11
+        uv pip install --python "$MIRA_VENV/bin/python" \
+            --index-strategy unsafe-best-match --extra-index-url https://download.pytorch.org/whl/cu121 \
+            "torch==2.5.1+cu121" "torchvision==0.20.1+cu121" "xformers==0.0.28.post3" "spconv-cu121==2.3.8" "numpy<2" \
+            "diffusers>=0.31,<0.36" "transformers>=4.46,<4.50" "huggingface_hub<1.0" accelerate safetensors einops omegaconf \
+            hydra-core jaxtyping typeguard pytoml pytorch-lightning tensorboard tensorboardX peft webdataset pandas h5py ftfy \
+            imageio imageio-ffmpeg scikit-image matplotlib opencv-python-headless open3d trimesh scipy pillow tqdm pyyaml requests \
+            psutil "utils3d @ git+https://github.com/EasternJournalist/utils3d.git@9a4eb15e4021b67b12c460c7057d642626897ec8"
+        PYTHONPATH="$MIRA_DIR/infer_scripts:$MIRA_DIR/Mira-CCM/src:$MIRA_DIR/UniDataset/src" "$MIRA_VENV/bin/python" -c "
+from miraccm.systems.shape_synthesis.data_processor.ccm_voxel import DataProcessor
+from miraccm.pipelines.shape_synthesis.pipeline_ccm_voxel import CCMVoxelPipeline
+from utils.solve_transform import solve_similarity_transforms_joint"
+        touch "$MIRA_VENV/.ready"
+    fi
+    "$MIRA_VENV/bin/python" -c "
+from huggingface_hub import snapshot_download
+snapshot_download('Yang-Tian/Mira-Scene', allow_patterns=['pipeline/*'], local_dir='$MIRA_CKPT')"
+    CONDA_PREFIX="${CUDA_HOME:-/usr/local/cuda}" CUDA_HOME="${CUDA_HOME:-/usr/local/cuda}" \
+    "$MIRA_VENV/bin/python" -u /workspace/img2cad-rl/benchmarks/s1_cloud_runners.py \
+        --stage mira "${COMMON_ARGS[@]}" \
+        --mira-repo-dir "$MIRA_DIR" --mira-ckpt-dir "$MIRA_CKPT/pipeline" \
+        --sam3d-python "$SAM3D_VENV/bin/python" --sam3d-repo-dir /workspace/sam-3d-objects \
+        --sam3d-config /workspace/sam-3d-objects/checkpoints/hf/pipeline.yaml
+)
+# Not `run_mira || ...`: bash ignores `set -e` inside a function called that way
+set +e
+run_mira
+[ $? -eq 0 ] || MIRA_FAILED=1
+set -e
+sync_progress_s3 "mira"
+sync_meshes_s3 "predictions/E_mira/*/meshes/*.ply"
+
+# ---------------------------------------------------------------------------
 # Stage 7: Shard Evaluation & S3 Upload
 # ---------------------------------------------------------------------------
 echo "=== [7/7] Running Unified S1.2 Evaluation on ${SHARD_TAG} ==="
 $MAIN_PY -u /workspace/img2cad-rl/benchmarks/s1_cloud_runners.py --stage evaluate "${COMMON_ARGS[@]}"
 sync_progress_s3 "evaluate_complete"
 
+if [ "$MIRA_FAILED" = "1" ]; then
+    echo "SYSTEM_E_INCOMPLETE: Mira-Scene failed, so its scores are missing or partial. Do not read the S1 gate until it is fixed; rerunning this script keeps finished work"
+fi
 if [ "$MESH_UPLOAD_FAILED" = "1" ]; then
     echo "MESH_UPLOAD_INCOMPLETE: copy ${WORK_DIR} off this machine before destroying it"
 fi
