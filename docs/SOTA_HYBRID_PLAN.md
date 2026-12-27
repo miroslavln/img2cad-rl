@@ -167,13 +167,16 @@ Same `Hypersim` + `3D-FRONT` scenes and same input masks where a system accepts 
 | Version | Box IoU | Gain over raw (95% CI) |
 | :--- | :---: | :---: |
 | Raw `SAM 3D Objects` | `0.494` | — |
-| Each object alone (2 seeds) | `0.531` | `+0.037 [0.005, 0.071]` |
-| **All objects together (3 seeds)** | **`0.538`** | `+0.044 [0.010, 0.080]` |
+| Each object alone (2 seeds) | `0.529` | `+0.035 [0.002, 0.070]` |
+| All objects together (3 seeds) | `0.531` | `+0.037 [-0.001, 0.075]` |
+| **All objects together, corrections averaged over 8 depth-point samples** | **`0.538`** | `+0.044 [0.014, 0.077]` |
+
+- **Correction (2026-12-27):** the first two rows are averages over 12 random depth-point samples. The figure first reported, `0.538` without averaging, came from one lucky sample; single samples give gains of `0.030`–`0.044`. Step 1 averages 8 samples, fixed before any S1.2 results.
 
 - 8 of 10 scenes improved. The simulated error levels were set using these same scenes, so this is not an independent test.
 - Refining objects together is not yet clearly better than one at a time, so do not claim that as a contribution.
 
-**Step 1 — independent test (after S1.2, $0).** Apply the three all-objects models, unchanged, to `C0`'s saved boxes and `MoGe-2` points on the 50 `Hypersim` views. Weights are frozen (SHA-256 starts `36be8f8bc940`, `ee0a50e0d78c`, `f8d76c806e3b`). Still to write: a script that refines S1 predictions and moves their meshes, since the current one only reads the pilot. Report `3D-FRONT` too, as an out-of-domain check that does not decide anything.
+**Step 1 — independent test (after S1.2, $0).** Apply the three all-objects models, unchanged, to `C0`'s saved boxes and `MoGe-2` points on the 50 `Hypersim` views. Weights are frozen (SHA-256 starts `36be8f8bc940`, `ee0a50e0d78c`, `f8d76c806e3b`). Run `python -m layout_refiner.apply_s1 --work-dir <S1 results>`; it refines the boxes, moves the meshes with them, and reports a pass only for this exact test on all 50 views. Report `3D-FRONT` too, as an out-of-domain check that does not decide anything.
 - **Go to step 2 if**, averaged over the three models and resampling rooms, mean Box IoU gain is at least `+0.02` with its lower 95% bound above `0`, **and** the lower bound of the visible F1@5cm difference stays above `-0.03`.
 - **Otherwise stop:** leave the refiner out and use the S1 winner as is.
 
