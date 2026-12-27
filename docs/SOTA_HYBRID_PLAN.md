@@ -6,7 +6,7 @@
 >
 > **Own model:** we also train a small **layout refiner** that corrects the best open system's object boxes. The aim is a trained model of ours that beats that system on 3D layout (stage S1R).
 >
-> **Status (2026-12-27):** S0 and the S1.1 pilot are done; the S1 gate is still open. The layout refiner passed a small free test. Next: (1) finish replacing the 30 `3D-FRONT` rooms, (2) smoke-test `Mira-Scene` on one scene, (3) run S1.2, (4) test the frozen refiner on S1.2's saved outputs.
+> **Status (2026-12-27):** S0 and the S1.1 pilot are done; the S1 gate is still open. The layout refiner passed a small free test. Next: (1) finish replacing the 30 `3D-FRONT` rooms, (2) run S1.2, (3) test the frozen refiner on S1.2's saved outputs.
 >
 > **Revision note (2026-12-26 v4):** Main changes from v3: (1) imported assets ignored `rot_z_deg` in every earlier phase; now fixed and tested, so Phase 13 must be re-run before it is a baseline; (2) `Hypersim` meshes are not free, so it is scored on 3D boxes and visible surfaces only; (3) `3D-FRONT` is limited to `MIDI`'s published test split; (4) raw `SAM 3D Objects` gets its own row, and 5 vs 7 DoF is an ablation; (5) margins come from the S1 pilot; (6) the asset-transfer check moves after SFT, where it can actually be run; (7) S1 is re-budgeted. Section 6 has the full history.
 
@@ -148,7 +148,7 @@ Same `Hypersim` + `3D-FRONT` scenes and same input masks where a system accepts 
      - **Floor height fixed:** when less than 8% of the floor was visible, the lowest *unclipped* object replaced a correct floor plane, and in two scenes that object was a wall cabinet or lamp. Objects can now lower the floor but not raise it. With local `MoGe-2` ViT-B, `ai_001_010` goes from `0.35 m` to `1.53 m` (true `1.55 m`) and `ai_022_001` from `0.35 m` to `2.39 m` (true `1.81 m`; still wrong because gravity there is unreliable, so it is flagged low-confidence). The other 8 are unchanged. The `pose_solver.py` Z-bounds do not invert as an earlier draft said: `z0_init` is never below the support height, which is always 0.
      - **Benchmark staging status:** `50` held-out `Hypersim` **views of `23` rooms** are staged locally, disjoint from the 600 S3 IDs, 12 `Nano Banana v2` scenes, and 10 pilot scenes. Views of one room are not independent, so confidence intervals average per room and resample rooms: expect them to shrink to about `0.66×` of the pilot's, not `0.35×`. `MIDI`'s public `3D-FRONT` test split (`datasets/huanngzh/3D-Front`) has been verified; its `30` scenes still need staging.
      - **Gate status: not passed.** `C1` meets the Box IoU conditions, but its visible F-score and all `3D-FRONT` results are missing.
-2. **Full run (50 `Hypersim` + 30 `3D-FRONT`):** one seed everywhere, three seeds on a fixed 20-scene subset (`System A` on the 20-scene subset only; `System D` with `5-DoF` only; `MIDI` at its default 50 steps, not the pilot's 35; `E` on every scene, with the shared masks and `MoGe-2` depth, photos padded instead of cropped, and the placement solver from its own evaluation script). **Smoke-test `E` on one scene first:** its networks have not been run here yet. Launch with `S1_GIT_COMMIT` set to a pushed commit; the script aborts if the code does not match. Skip textures; no S1 metric uses them. A and D share the same `Hunyuan3D-2` shapes.
+2. **Full run (50 `Hypersim` + 30 `3D-FRONT`):** one seed everywhere, three seeds on a fixed 20-scene subset (`System A` on the 20-scene subset only; `System D` with `5-DoF` only; `MIDI` at its default 50 steps, not the pilot's 35; `E` on every scene, with the shared masks and `MoGe-2` depth, photos padded instead of cropped, and the placement solver from its own evaluation script). `E` passed a one-scene smoke test on 2026-12-27 (`$0.33`; pilot scene `ai_010_004`, 6 objects, no failures). It scored `0.397` Box IoU against `0.464`–`0.499` for `C0`'s three seeds; one scene says nothing about which is better. Launch with `S1_GIT_COMMIT` set to a pushed commit; the script aborts if the code does not match. Skip textures; no S1 metric uses them. A and D share the same `Hunyuan3D-2` shapes.
 
 **Primary metrics:** 3D box IoU and scene F-score (visible-surface on `Hypersim`, full on `3D-FRONT`), plus yaw error on `3D-FRONT`. **Mask IoU is diagnostic only:** D optimizes it directly, and a wrong depth/scale pair can still match a silhouette.
 
@@ -213,19 +213,19 @@ Zero-shot plus Best-of-*K* on top of Layers 1–3 first. Train only if `32B` bea
 
 ## 5. Budget
 
-Remaining Vast.ai credit: **$28.32** as of 2026-12-27 (after the **$3.05** S1.1 10-scene × 3-seed pilot on an `RTX 6000 Ada 48GB` at `$0.54–$0.64/hr`). Note on GPU selection: `SAM 3D Objects` pins `torch==2.5.1+cu121`, `kaolin==0.17.0`, and `spconv-cu121==2.3.8` (`sm_80`/`sm_86`/`sm_89`, incompatible with Blackwell `sm_120` on RTX 5090), and peaks at `24.4 GB` VRAM without texture baking — making **`RTX 6000 Ada 48GB` / `A40 48GB` / `RTX A6000 48GB` (`~$0.54–$0.65/hr`)** the preferred S1 host; **check live prices before each phase.**
+Remaining Vast.ai credit: **$27.96** as of 2026-12-27 (after a `$0.33` `Mira-Scene` smoke test and the **$3.05** S1.1 10-scene × 3-seed pilot on an `RTX 6000 Ada 48GB` at `$0.54–$0.64/hr`). Note on GPU selection: `SAM 3D Objects` pins `torch==2.5.1+cu121`, `kaolin==0.17.0`, and `spconv-cu121==2.3.8` (`sm_80`/`sm_86`/`sm_89`, incompatible with Blackwell `sm_120` on RTX 5090), and peaks at `24.4 GB` VRAM without texture baking — making **`RTX 6000 Ada 48GB` / `A40 48GB` / `RTX A6000 48GB` (`~$0.54–$0.65/hr`)** the preferred S1 host; **check live prices before each phase.**
 
 | Phase | Basis | GPU-hours | Est. cost (`~$0.58–$0.64/hr`) |
 | :--- | :--- | :---: | :---: |
 | S0 | Local audit, yaw fix, name-exploit fix, harness *(completed)* | 0 | $0 |
 | S1.1 Pilot | Setup + 10 `Hypersim` scenes × 3 seeds × 6 variants *(completed)* | 4.9 | **$3.05** *(spent)* |
-| S1.2 Full | 80 scenes (`120` runs for B/C/D_5dof/E, `60` runs for A; timings measured below, except E: ~1.5 h assumed) | ~11.5 | ~$6.7–7.4 |
+| S1.2 Full | 80 scenes (`120` runs for B/C/D_5dof/E, `60` runs for A; timings measured below; E at its `RTX A6000` speed) | ~13.8 | ~$8–9 |
 | S1R | Test the frozen refiner locally ($0), then ~300 training views through the S1 winner and local retraining (assumes `SAM 3D` speed) | ~3.6 | ~$2.1–2.3 |
 | S2 | Ablations + partial occluded regeneration | ~3–4 | ~$2–2.5 |
 | S3a | 50 scenes × 3 seeds × `K=4` × 3 turns = 1,800 renders | ~7–8 | ~$4–5 |
 | S3b | SFT ~1 h + 2-turn GRPO ~5 h + held-out eval ~5–6 h | ~11–12 | ~$6.5–7.5 |
 | *(Contingency)* | Only if C1 wins S1 *and* the S3b transfer check fails (`SAM 3D` @ `7.4 s/obj`) | *(~3.1)* | *(~$1.9)* |
-| **Total S1–S3b** | *(including $3.05 spent on S1.1)* | **~41–44** *(+3.1 if re-cached)* | **~$24.4–27.8** *(~$26.3–29.7 w/ re-cache)* |
+| **Total S1–S3b** | *(including $3.05 spent on S1.1)* | **~43.5–46.5** *(+3.1 if re-cached)* | **~$26–29.8** *(~$28–31.7 w/ re-cache)* |
 | S4 gate | 48 GB GPU (`32B` zero-shot + Best-of-*K*) | ~4 | ~$2.5 *(within remaining credit)* |
 | S4 training | See `NEXT_GEN_32B_ARCHITECTURE.md` §7 | — | **Not funded in current credit** |
 
@@ -237,7 +237,8 @@ Remaining Vast.ai credit: **$28.32** as of 2026-12-27 (after the **$3.05** S1.1 
   - `System A` (`Phase 13 7B` Unsloth 4-bit): **`13.9 s/scene`** incremental VLM (`~0.25 h` on the 20-scene × 3-seed subset).
   - `System B` (`MIDI-3D`, `35` steps): **`16.6 s/object`** (`89.6 s/scene` at 5.4 objs). At 50 steps, estimate `~24 s/object`, `~3.6 h` for 120 scene-runs.
   - `Systems C0 & C1` (`SAM 3D Objects`, shape + vertex color, `24.4 GB` peak VRAM): **`7.4 s/object`** (`40.1 s/scene` at 5.4 objs → `~1.15 h` for 120 scene-runs; also cuts a potential 600-photo S3b re-cache from `~5 h` down to `~3.1 h` / `~$1.90`!).
-- **Budget headroom improved after pilot:** Because `SAM 3D Objects` runs in `7.4 s/object` (`3.4×` faster than `Hunyuan3D-2`) and `System A` + `D_7dof` are pruned early, **$28.32** remaining credit covers S1.2 (`~$7`), S1R (`~$2.2`), S2 (`~$2.3`), S3a (`~$4.5`), S3b (`~$7.0`), **and** the `$1.9` S3b `SAM 3D` re-cache contingency if needed (`~$2–5` buffer remaining).
+  - `System E` (`Mira-Scene`, measured on `RTX A6000 48GB`, `21.6 GB` peak VRAM): **`~24 s/object`** (`143 s` for 6 objects, half layout and half meshes) plus about 100 s of loading per seed → `~3.8 h` for 120 scene-runs. An `RTX 6000 Ada` should be faster but is unmeasured.
+- **Budget headroom improved after pilot:** Because `SAM 3D Objects` runs in `7.4 s/object` (`3.4×` faster than `Hunyuan3D-2`) and `System A` + `D_7dof` are pruned early, **$27.96** remaining credit (after the `E` smoke test) covers S1.2 (`~$8–9`), S1R (`~$2.2`), S2 (`~$2.3`), S3a (`~$4.5`), S3b (`~$7.0`), **and** the `$1.9` S3b `SAM 3D` re-cache contingency if needed (`~$0–3` buffer; running `E` with one seed instead of three on the 20-scene subset would save about `$0.7`).
 - Main uncosted item: engineering time, primarily the S3b two-turn rollout loop and `3D-FRONT` / CC0 `.blend` staging.
 
 ---
