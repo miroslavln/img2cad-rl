@@ -80,7 +80,7 @@ echo "=== [1/6] Installing MoGe-2, Hunyuan3D-2, and Orient-Anything into main en
 uv pip install --python "$MAIN_PY" --no-deps \
     "git+https://github.com/microsoft/MoGe.git" \
     "git+https://github.com/EasternJournalist/utils3d-moge.git"
-uv pip install --python "$MAIN_PY" opencv-python-headless h5py trimesh scipy boto3 einops timm diffusers accelerate rembg pymeshlab pygltflib
+uv pip install --python "$MAIN_PY" "brotli>=1.2.0" opencv-python-headless h5py trimesh scipy boto3 einops timm diffusers accelerate rembg pymeshlab pygltflib
 
 if [ ! -d /workspace/Hunyuan3D-2 ]; then
     git clone --depth 1 https://github.com/Tencent-Hunyuan/Hunyuan3D-2.git /workspace/Hunyuan3D-2
