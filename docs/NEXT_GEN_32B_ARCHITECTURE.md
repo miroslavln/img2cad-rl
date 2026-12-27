@@ -2,7 +2,9 @@
 
 > **Purpose:** An honest record of what Phases 1–14 (`Qwen2.5-VL-7B` + `Hunyuan3D-2` + `Depth-Anything-V2-Metric` + Blender 4.2 + GRPO) actually established, what is still unverified, and a **gated, go/no-go plan** for deciding whether — and how — to train `Qwen2.5-VL-32B`.
 >
-> **Revision note (2026-12-26):** This replaces the earlier "clean-slate `32B` blueprint". A review found that several of its premises (scale as the bottleneck, working yaw calibration, a `0.2655` "oracle" target, and a ~\$20 budget) were not supported by our own logs. Corrections are called out inline.
+> **Revision note (2026-12-27):** Updated with measured findings from **Phase S0** (local audit, rotation & physics exploit fixes, reward ceiling) and the **Phase S1.1 10-scene × 3-seed `Hypersim` GPU bake-off** (`\$3.05` on `RTX 6000 Ada 48GB`). S1.1 decisively showed that token-guessed 3D coordinates (`Phase 13 7B`: `0.0589` 3D Box IoU, `64.6%` scale error) lose by **`5×–8.4×`** to dedicated 3D vision backbones (`D_5dof`: `0.2914`; raw `SAM 3D Objects`: `0.4938` in `40.1 s/scene`). The project has therefore pivoted to the 4-layer architecture in `docs/SOTA_HYBRID_PLAN.md`, where vision models handle 3D geometry/pose and the VLM is reserved for semantic relations, materials, lighting, and visual refinement.
+>
+> **Earlier revision note (2026-12-26):** Replaced the "clean-slate `32B` blueprint" after review found that several premises (scale as the bottleneck, working yaw calibration, a `0.2655` "oracle" target, and a ~\$20 budget) were not supported by our own logs.
 
 ---
 
@@ -44,12 +46,12 @@
 
 ## 3. Known Defects & Unverified Claims (Must Fix Before Any Large Run)
 
-1. **Imported assets never rotated (fixed 2026-12-26).** Every `.glb` and Poly Haven asset in earlier phases rendered at 0°, whatever `rot_z_deg` the model chose, because glTF imports use quaternion mode and ignore `rotation_euler`. RL could not learn yaw for these assets, and all scores above include this bug. Yaw calibration also crashed on import, which is why Phase 12–14 logs show `match=-1000000000.000`; `ca51f38` fixed that after Phase 14 ran. Both are covered by `tests/test_asset_rotation.py`. Cached yaws still need recomputing.
-2. **Physics checks are bypassable by object name.** `is_structural` in `headless_blender.py` (and `structural_tags` in `scene_lib.resolve_collisions`) is decided by name substring. Any object whose name contains `wall`, `art`, `window`, `pane`, etc. skips collision and floating checks — and `art` also matches `cart`, `party`, `artichoke`. A policy under RL can exploit this. **Fix:** set a structural flag from the compiled object `kind` (or a custom property written by `compile_to_python`), never from the name.
+1. **Imported assets never rotated (fixed 2026-12-26, verified in S0).** Every `.glb` and Poly Haven asset in earlier phases rendered at 0°, whatever `rot_z_deg` the model chose, because glTF imports use quaternion mode and ignore `rotation_euler`. In addition, off-center mesh origins swung assets on an arc when rotated. Both are fixed across all three `scene_lib.py` loaders and verified in `tests/test_asset_rotation.py`. Cached S3 `canonical_yaw_deg` values still need recomputing if the `Hunyuan3D-2` cache is reused.
+2. **Physics checks were bypassable by object name (fixed 2026-12-27 in S0).** `is_structural` in `headless_blender.py` (and `structural_tags` in `scene_lib.resolve_collisions`) previously matched name substrings (`wall`, `art`, `window`, `pane`), allowing names like `cart` or `wall_chair` to skip collision and floating checks and diluting the floating-penalty denominator with structural meshes. Closed via typed `obj["is_structural"] = True` custom properties written solely from architectural builder `kind`; covered by `tests/test_structural_exploit.py`.
 3. **Phase 14 SFT trained on fabricated critique feedback.** The `render_and_critique` tool responses in SFT trajectories were hard-coded (`reward_total: 0.44`, `r_visual: 0.66`, etc.) rather than measured. Future SFT data must use real reward values from actual renders.
-4. **Multi-turn RL is not implemented.** All GRPO so far scores a single completion via TRL `GRPOTrainer`. Multi-turn refinement is only used at eval time. Any plan assuming 3–4 turn RL episodes needs a custom rollout loop first.
-5. **Reward ceiling is unknown.** We have never scored a near-ideal, hand-built scene for each target. Without that, targets like "`R ≥ 0.35–0.45`" may be unreachable by construction.
-6. **Prompt-keyword environment routing.** `vision_priors.analyze_photo` chooses `conservatory`/`colonnade`/`zen_patio` from caption keywords. On images without matching captions this silently falls back to `room`. Needs an image-based classifier or must be acknowledged as a caption dependency.
+4. **Multi-turn RL is not implemented.** All GRPO so far scores a single completion via TRL `GRPOTrainer`. Multi-turn refinement is only used at eval time. Any plan assuming multi-turn RL episodes needs a custom rollout loop first.
+5. **Reward ceiling was unknown (measured 2026-12-27 in S0).** Scoring renders in `headless_blender.py` (`outputs/s0_audit/reward_ceiling_report.json`) established a Cycles self-render ceiling of **`R = 0.9295`** (same scene at 24 vs 64 spp; ~`0.07` irreducible Monte Carlo + LPIPS/DINO noise) and a hand-authored parametric `scene_lib` DSL ceiling of **`R = 0.3480`** on `Nano Banana v2` (`modern_dining_room`: `0.4153`, `scandi_bedroom`: `0.3407`, `stone_courtyard_arch`: `0.2879`). Parametric primitives alone top out around `~0.35`, confirming that real per-object 3D meshes are mandatory for higher realism.
+6. **Prompt-keyword environment routing (replaced in Layer 1 `moge_room.py`).** `vision_priors.analyze_photo` chose `conservatory`/`colonnade`/`zen_patio` from caption keywords; `blender_env/moge_room.py` now infers indoor vs. outdoor and room planes directly from pixels and `MoGe-2` metric point/normal maps.
 
 ---
 
@@ -135,9 +137,45 @@ Extrapolated from measured `7B` timings (~40 s/GRPO step, G=4, Cycles 256px) and
 
 ---
 
-## 8. Compute Notes for `32B` (If Gate 3 Passes)
+## 8. Compute Notes for `32B` (If S4 Gate Passes)
 
-- **Inference:** 4-bit `32B` (~20–22 GB) fits a single 48 GB GPU alongside Hunyuan3D-2 offloaded to CPU.
-- **Training:** `r=64` LoRA, 1408-token completions, G=4–6 with gradient checkpointing is tight on 48 GB; plan for `2×48 GB` (policy on GPU 0; Hunyuan3D-2, evaluators, Blender on GPU 1) or `1×80 GB`.
+- **Inference:** 4-bit `32B` (~20–22 GB) fits a single 48 GB GPU alongside Hunyuan3D-2 or `SAM 3D Objects` offloaded to CPU.
+- **Training:** `r=64` LoRA, 1408-token completions, G=4–6 with gradient checkpointing is tight on 48 GB; plan for `2×48 GB` (policy on GPU 0; 3D backbone, evaluators, Blender on GPU 1) or `1×80 GB`.
 - **Unverified:** `vLLM` fast generation for Qwen2.5-VL-32B via Unsloth, and headless EEVEE in Vast containers. Test both in a short smoke run before committing to timings that depend on them.
 - **Persistent Blender workers** (socket-driven, reset scene instead of re-spawning `blender -b`) would remove ~1.2 s per render and are worth building before any long GRPO run regardless of model size.
+
+---
+
+## 9. Phase S0 & S1.1 Update: What We Executed and Learned (2026-12-27)
+
+Before spending on `32B` training, we executed **Phase S0** (local audit + defect fixes + 3D evaluation harness) and the **Phase S1.1 10-scene × 3-seed GPU geometry pilot** under `docs/SOTA_HYBRID_PLAN.md`.
+
+### 9.1 Phase S0 Findings (Local, `\$0`)
+- **S3 `Hunyuan3D-2` cache audit (`outputs/s0_audit/s3_cache_audit.json`):** Out of `600` scenes in `s3://img2cad-hy3d-cache-211125529762/img2cad-hy3d-1500/`, **`576` (`96.0%`) are healthy** (`1,485` valid `.glb` meshes), while **`24` pre-`354b869` items have `0` `.glb`s** despite having `meta.json` completion markers (`570` still had rectangular `u2net` crops rather than `SAM-2` masks).
+- **3D & editability harnesses (`benchmarks/eval_recon.py`, `benchmarks/eval_editability.py`):** Built unified `Sim(3)`-aligned 3D evaluation (symmetry-aware 3D OBB IoU, visible-surface F-score/Chamfer via vectorized Möller–Trumbore raycasting on `Hypersim`, full-surface F-score + front-axis yaw on `3D-FRONT`, and native Cycles relighting + single-object edit isolation). All `12/12` Cycles unit tests pass.
+
+### 9.2 Phase S1.1 10-Scene × 3-Seed `Hypersim` Bake-Off (`\$3.05`, `RTX 6000 Ada 48GB`)
+Evaluated `180` reconstructions (`10` held-out `Hypersim` test-split scenes × `3` seeds × `6` variants, `54` objects/seed, identical `Sim(3)` alignment across all systems):
+
+| System | Description | 3D Box IoU | Box F1@0.25 | Vis F1@5cm | Vis F1@10cm | Vis Chamfer | Unaligned Scale Err | Time / Scene |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`C0`** | `SAM 3D Objects` (`facebook/sam-3d-objects`, raw) | **`0.4938`** | **`0.9167`** | **`0.2821`** | **`0.5635`** | **`11.6 cm`** | — *(normalized)* | **`40.1 s`** (`7.4 s/obj`) |
+| **`C1`** *(fixed offline)* | `SAM 3D Objects` + rigid whole-scene floor lift | **`0.4922`** | **`0.9167`** | *pending mesh run* | *pending* | *pending* | `10.53%` | `~40.5 s` |
+| **`C1`** *(old cloud)* | `SAM 3D Objects` + AABB separation & per-box lift | `0.3579` | `0.6928` | `0.1585` | `0.3600` | `21.3 cm` | `10.33%` | `40.5 s` |
+| **`D_5dof`** | `MoGe-2` + `Hunyuan3D-2` + `Orient-Anything` + 5-DoF solver | `0.2914` | `0.5011` | `0.1625` | `0.3316` | `25.9 cm` | **`8.44%`** | `148.9 s` (`25.2 s/obj`) |
+| **`D_7dof`** | Same as `D_5dof` with regularized anisotropic 7-DoF scale | `0.2877` | `0.4856` | `0.1633` | `0.3206` | `27.2 cm` | `10.35%` | `157.8 s` |
+| **`B`** | `VAST-AI/MIDI-3D` (OOD on real/V-Ray `Hypersim` crops) | `0.1226` | `0.1928` | `0.0509` | `0.1396` | `50.9 cm` | — *(normalized)* | `89.6 s` (`16.6 s/obj`) |
+| **`A`** | `Phase 13 7B` LoRA (glTF yaw fix + shared `HY3D` meshes) | `0.0589` | `0.0639` | `0.0285` | `0.0728` | `81.6 cm` | `64.61%` | `150.2 s` (`13.9 s` VLM) |
+
+### 9.3 Key Technical Lessons Learned
+1. **Token-guessed 3D layout is the bottleneck — not `7B` vs `32B` parameter count.** Even with glTF quaternion rotation fixed and given the *exact same* `Hunyuan3D-2` meshes as `D`, `Phase 13 7B` (`System A`) scored `0.0589` Box IoU (`64.6%` metric scale error). Dedicated 3D vision backbones beat LLM-emitted coordinates by **`5×` (`D_5dof`) to `8.4×` (`SAM 3D Objects`)**. Scaling an LLM to `32B` to guess `(x, y, z, yaw)` tokens is the wrong division of labor; geometry belongs in vision/solver layers (Layers 1–3), while the VLM belongs in Layer 4 (instancing, constraints, PBR materials, lighting, and visual critique).
+2. **Heuristic AABB separation damages real indoor layouts.** Our initial `C1` cleanup dropped `SAM 3D Objects` from `0.4938` to `0.3579` (and `0.3275` in `5e3b47d`) for two reasons: (a) `11/124` ground-truth `Hypersim` object box pairs legitimately overlap in 3D OBB space (e.g., dining chairs tucked under tables), so pushing AABBs apart destroys true layouts; and (b) clamping only sunken objects (`z_min < floor_z`) distorts relative Z heights when `floor_z` is imperfect. Replacing per-object clamping with a **whole-scene rigid vertical lift** and making overlap separation opt-in (`separate_overlaps=False`) restored `C1` Box IoU to **`0.4922`** (`95% CI [-0.0038, -0.0003]` vs `C0`).
+3. **Anisotropic 7-DoF scale (`sx, sy, sz`) adds no accuracy over uniform 5-DoF scale.** `D_7dof - D_5dof` measured `-0.0037` Box IoU (`95% CI [-0.021, +0.015]`) and `+0.0008` Vis F1@5cm (`95% CI [-0.011, +0.014]`) while costing extra solve time. `7-DoF` is dropped.
+4. **Two concrete Layer-1 (`MoGe-2`) failure modes surfaced on cluttered rooms — and both have clean physical fixes:**
+   - *Weakly-supported camera roll:* On `ai_022_001` (`0.55%` visible floor), sloped surface normals outvoted the true vertical, inducing a `-36.2°` camera roll (`D` scored `0.000`). Adding `gravity_support` (`< 0.60` support with `|roll| > 20°` falls back to a zero-roll pitch sweep) reduced `ai_022_001` gravity error from `34°` to `6.4°` on local `MoGe-2` ViT-B while leaving the other 9 scenes unchanged (`≤ 2°`).
+   - *Occluded-floor (`< 8%`) anchor selection & solver Z-bounds coupling:* All 8 pilot scenes with `≥ 8%` visible floor matched GT camera height closely (including `ai_008_005`: `0.35 m` vs GT `0.36 m`). On `ai_001_010` (`4.05%` floor, GT `1.55 m`) and `ai_022_001` (`0.55%` floor, GT `1.81 m`), every true floor object either touched an image border or was base-occluded, leaving only elevated wall cabinets / pendant lamps in `obj_bottoms`. Taking `floor_z_in_rot = min(obj_bottoms)` overwrote a valid `-1.55 m` RANSAC floor plane (`>15,000` pixels), clamped `cam_height_m = 0.35 m`, pushed 80% of room points `1.2 m` underground (`Z < 0`), and triggered inverted `(max(0.0, z0_init - 0.10), z0_init + 0.25)` bounds in `pose_solver.py`. Fix before S1.2: never let `obj_bottoms` raise `floor_z_in_rot` above a supported RANSAC floor mode or the lower `Z` percentile of observed room geometry, ignore upper-half ceiling/wall masks as floor anchors, and remove the `0.0` lower-bound clip inside `pose_solver.py` prior to whole-scene lift.
+5. **Hardware & speed implications (`SAM 3D Objects` vs `Hunyuan3D-2`):**
+   - `SAM 3D Objects` runs in **`7.4 s/object`** (`3.4×` faster than `Hunyuan3D-2` shape-only at `25.2 s/object`), peaks at `24.4 GB` VRAM, and pins `torch==2.5.1+cu121`, `kaolin==0.17.0`, and `spconv-cu121==2.3.8` (`sm_80/86/89` — incompatible with RTX 5090 Blackwell `sm_120`). `RTX 6000 Ada 48GB` / `A40 48GB` (`~\$0.54–0.65/hr`) is therefore the standard S1 GPU target.
+6. **Reproducibility & cloud-artifact hygiene:**
+   - Always verify offline re-scores through committed code (`benchmarks/rescore_s1_c1.py`), never ad-hoc scratch scripts (`0.4540` retracted).
+   - Always save pre-cleanup raw poses for `System D` and sync generated mesh artifacts (or keep the instance alive until offline checks finish) if visible-surface mesh metrics may need re-scoring without a GPU rerun.

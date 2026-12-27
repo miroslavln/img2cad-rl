@@ -97,6 +97,7 @@ fi
 if [ ! -d /workspace/Orient-Anything ]; then
     git clone --depth 1 https://github.com/SpatialVision/Orient-Anything.git /workspace/Orient-Anything
 fi
+sed -i 's|"./assets/|"/workspace/Orient-Anything/assets/|g' /workspace/Orient-Anything/utils.py || true
 
 echo "=== [2/6] Running Stage: moge (microsoft/moge-2-vitl-normal) ==="
 $MAIN_PY -u /workspace/img2cad-rl/benchmarks/s1_cloud_runners.py \

@@ -4,7 +4,7 @@ Implements both open Layer-3 candidates for the Phase S1 geometry bake-off:
   1. `cleanup_contact_and_extents` (**System C1** on top of raw `SAM 3D Objects` **C0**):
      - Floor/parent tabletop gravity contact snapping (`z_base = 0` or supporting `z_top`),
      - Mild observed-depth extent outlier clamping (when `MoGe-2` mask points are supplied), and
-     - Minimum-displacement 3D OBB/AABB non-penetration resolution (`0` collisions, `0` floating).
+     - Whole-scene lift out of the floor, preserving relative layout. Horizontal box separation is opt-in only.
   2. `solve_scene_poses` (**System D**: `5-DoF` vs. `7-DoF` continuous visible-surface pose solver):
      - **Yaw first:** Scores 12 angular candidates (`0°..330°`) + optional `Orient Anything` prior against
        visible-surface depth + 2D mask silhouette IoU, then refines the top-3 yaw candidates.
@@ -17,7 +17,7 @@ Implements both open Layer-3 candidates for the Phase S1 geometry bake-off:
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import math
 from pathlib import Path
 from typing import Any, Optional, Sequence
@@ -408,16 +408,20 @@ def solve_single_object_pose(
 def cleanup_contact_and_extents(
     raw_boxes: Sequence[OrientedBox3D],
     floor_z: float = 0.0,
-    snap_floor_tol_m: float = 0.24,
+    snap_floor_tol_m: float = 0.04,
     separation_margin_m: float = 0.025,
     max_iters: int = 25,
     observed_point_extents: Optional[Sequence[Optional[tuple[float, float, float]]]] = None,
-    max_floating_drop_m: float = 0.45,
+    max_floating_drop_m: float = 0.0,
+    separate_overlaps: bool = False,
 ) -> list[OrientedBox3D]:
     """System **C1** (`SAM 3D Objects` + contact/extent cleanup):
     1. Optional mild extent clamping against extreme hallucinated depth spikes (`> 1.65x` observed 3D spread).
-    2. Floor / tabletop support snapping (eliminating floating / sunken objects).
-    3. Minimum-displacement horizontal OBB-AABB separation (eliminating mesh penetrations while preserving yaw).
+    2. If anything is below the floor, lift the WHOLE scene by the deepest penetration. The estimated floor height is
+       less reliable than the predicted relative layout, and lifting only the sunken objects distorts that layout.
+    3. Snap objects already within `snap_floor_tol_m` of the floor, or near the top of a support object.
+    4. Optional (`separate_overlaps=True`): push horizontally overlapping AABBs apart. Off by default because boxes
+       of correctly placed objects do overlap (chairs under tables), so this damages good layouts.
     """
     cleaned: list[OrientedBox3D] = []
     for idx, b in enumerate(raw_boxes):
@@ -438,7 +442,13 @@ def cleanup_contact_and_extents(
             )
         )
 
-    # 1. Floor & parent-support gravity snapping (sort bottom-up by z_min)
+    # 1. Rigid lift: remove floor penetration without changing any object's position relative to the others
+    if cleaned:
+        lift = floor_z - min(b.center[2] - 0.5 * b.extents[2] for b in cleaned)
+        if lift > 0.0:
+            cleaned = [replace(b, center=(b.center[0], b.center[1], b.center[2] + lift)) for b in cleaned]
+
+    # 2. Floor & parent-support gravity snapping (sort bottom-up by z_min)
     order = sorted(range(len(cleaned)), key=lambda i: cleaned[i].center[2] - 0.5 * cleaned[i].extents[2])
     parent_of: dict[int, int] = {}
     for i in order:
@@ -500,7 +510,10 @@ def cleanup_contact_and_extents(
                 front_axis_verified=bi.front_axis_verified,
             )
 
-    # 2. Iterative minimum-displacement horizontal separation for overlapping non-stacked boxes
+    if not separate_overlaps:
+        return cleaned
+
+    # 3. Iterative minimum-displacement horizontal separation for overlapping non-stacked boxes
     eps = 0.012
     for _it in range(max_iters):
         moved = False

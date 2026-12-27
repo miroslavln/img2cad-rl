@@ -25,7 +25,7 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from benchmarks.eval_recon import OrientedBox3D, compute_3d_obb_iou
-from blender_env.moge_room import _estimate_up_vector_cam, build_room_from_point_map
+from blender_env.moge_room import _build_cam_to_world_rotation, _estimate_gravity, _estimate_up_vector_cam, build_room_from_point_map
 from blender_env.pose_solver import cleanup_contact_and_extents, solve_single_object_pose
 
 
@@ -163,10 +163,46 @@ class Layer1AndLayer3Test(unittest.TestCase):
             OrientedBox3D(center=(0.0, 0.5, 0.58), extents=(0.8, 0.8, 0.8), yaw_deg=0.0, label="a"),  # z_min = +0.18 floating!
             OrientedBox3D(center=(0.35, 0.5, 0.30), extents=(0.8, 0.8, 0.8), yaw_deg=0.0, label="b"),  # z_min = -0.10 sunken & colliding!
         ]
-        cleaned = cleanup_contact_and_extents(dirty, floor_z=0.0)
+        cleaned = cleanup_contact_and_extents(
+            dirty, floor_z=0.0, snap_floor_tol_m=0.24, max_floating_drop_m=0.45, separate_overlaps=True
+        )
         for cb in cleaned:
             self.assertAlmostEqual(cb.center[2] - 0.5 * cb.extents[2], 0.0, places=4)
         self.assertEqual(compute_3d_obb_iou(cleaned[0], cleaned[1], symmetry_aware=False), 0.0)
+
+    def test_cleanup_preserves_relative_layout(self) -> None:
+        # Chair tucked under a table (overlapping boxes), a sunken sofa, and a wall lamp
+        boxes = [
+            OrientedBox3D(center=(0.0, 0.0, 0.27), extents=(1.6, 0.9, 0.74), label="table"),
+            OrientedBox3D(center=(0.3, -0.5, 0.35), extents=(0.5, 0.5, 0.9), label="chair"),
+            OrientedBox3D(center=(2.5, 0.0, 0.20), extents=(1.8, 0.9, 0.8), label="sofa"),
+            OrientedBox3D(center=(3.6, 0.0, 1.80), extents=(0.3, 0.3, 0.3), label="lamp"),
+        ]
+        cleaned = cleanup_contact_and_extents(boxes, floor_z=0.0)
+        shifts = np.array([np.subtract(c.center, b.center) for b, c in zip(boxes, cleaned)])
+        self.assertTrue(np.allclose(shifts[:, :2], 0.0))
+        self.assertLessEqual(float(np.ptp(shifts[:, 2])), 0.1001)
+        self.assertAlmostEqual(shifts[3, 2], 0.20, places=6)
+        self.assertTrue(all(c.center[2] - 0.5 * c.extents[2] >= -1e-6 for c in cleaned))
+
+    def test_weakly_supported_roll_falls_back_to_level_camera(self) -> None:
+        def field(parts: list[tuple[int, tuple[float, float, float]]]) -> np.ndarray:
+            n = np.concatenate([np.tile(np.array(v) / np.linalg.norm(v), (c, 1)) for c, v in parts])
+            return np.broadcast_to(n[None, :, :], (100, len(n), 3)).copy()
+
+        s, c = math.sin(math.radians(35.0)), math.cos(math.radians(35.0))
+        mask = np.ones((100, 100), dtype=bool)
+        pts = np.ones((100, 100, 3))
+        # A sloped surface outvotes the small visible floor; walls agree with a level camera
+        slope = field([(35, (s, -c, 0)), (15, (0, -1, 0)), (20, (0.7, 0.3, 0.6)), (15, (1, 0, 0)), (15, (0, 0, -1))])
+        up, _support, low = _estimate_gravity(pts, slope, mask)
+        self.assertTrue(low)
+        self.assertLess(abs(_build_cam_to_world_rotation(up)[2]), 1.0)
+        # A genuinely rolled camera, where floor and walls all agree, must be left alone
+        rolled = field([(40, (s, -c, 0)), (60, (0, 0, -1))])
+        up, _support, low = _estimate_gravity(pts, rolled, mask)
+        self.assertFalse(low)
+        self.assertAlmostEqual(abs(_build_cam_to_world_rotation(up)[2]), 35.0, delta=1.0)
 
 
 if __name__ == "__main__":

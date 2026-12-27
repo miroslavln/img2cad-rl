@@ -79,14 +79,6 @@
       "mean_wall_sec_per_scene": 157.782
     }
   },
-  "moge2_calibrated_c1_post_fix_verification": {
-    "c0_raw_sim3_box_iou": 0.4938,
-    "c1_pre_fix_uncalibrated_box_iou": 0.3579,
-    "c1_moge2_calibrated_physics_only_box_iou": 0.454,
-    "c1_unaligned_scale_error_pct_before": 334.87,
-    "c1_unaligned_scale_error_pct_after": 12.71,
-    "root_cause": "SAM 3D Objects pipeline.yaml uses ScaleShiftInvariant MoGe-1 (Ruicheng/moge-vitl, ~1/4.35x normalized depth); calibrating global scale to Layer-1 MoGe-2 metric depth and clamping only z_min < 0 floor penetrations eliminates mid-air floor snapping of elevated wall cabinets/lamps."
-  },
   "bootstrap_and_margins": {
     "multi_seed_mean_std_by_system": {
       "A_phase13_7b": {
@@ -479,5 +471,17 @@
       "vis_fscore_5cm": 0.1671,
       "yaw_error_deg": 0.0
     }
+  },
+  "c1_offline_rescore": {
+    "method": "python -m benchmarks.rescore_s1_c1 (saved boxes, CPU, no model re-run)",
+    "c0_box_iou": 0.4938,
+    "c1_box_iou_cloud_run": 0.3579,
+    "c1_box_iou_commit_5e3b47d": 0.3275,
+    "c1_box_iou_fixed": 0.4922,
+    "c1_box_f1_at_25_fixed": 0.9167,
+    "c1_unaligned_scale_error_pct": 10.53,
+    "c1_visible_fscore": null,
+    "retracted_c1_box_iou": 0.454,
+    "root_cause": "Horizontal separation of legitimately overlapping boxes, plus lifting only sunken objects. Scale calibration does not affect aligned Box IoU."
   }
 }

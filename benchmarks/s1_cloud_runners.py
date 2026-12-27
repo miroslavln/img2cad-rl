@@ -64,14 +64,22 @@ def _free_cuda() -> None:
         pass
 
 
-def fit_gravity_aligned_obb_from_mesh(mesh: trimesh.Trimesh, label: str = "object") -> OrientedBox3D:
-    """Fit a minimum-volume gravity-aligned (`+Z` up) 3D `OrientedBox3D` via 2D convex-hull rotating calipers."""
+def fit_gravity_aligned_obb_from_mesh(
+    mesh: trimesh.Trimesh,
+    label: str = "object",
+    extract_semantic_front: bool = False,
+) -> OrientedBox3D:
+    """Fit a minimum-volume gravity-aligned (`+Z` up) 3D `OrientedBox3D` via 2D convex-hull rotating calipers.
+
+    When `extract_semantic_front=True` and `label` is an asymmetric seating/bed class (`bed`, `chair`, `sofa`),
+    extracts the true `[0, 360)` semantic front direction pointing away from the upper-35% headboard/backrest mass.
+    """
     verts = np.asarray(mesh.vertices, dtype=np.float64)
     verts = verts[np.all(np.isfinite(verts), axis=1)]
     if len(verts) < 4:
         return OrientedBox3D(center=(0.0, 0.0, 0.25), extents=(0.4, 0.4, 0.5), yaw_deg=0.0, label=label)
 
-    z_min, z_max = float(np.percentile(verts[:, 2], 1)), float(np.percentile(verts[:, 2], 99))
+    z_min, z_max = float(np.percentile(verts[:, 2], 0.5)), float(np.percentile(verts[:, 2], 99.5))
     hz = max(0.05, z_max - z_min)
     cz = 0.5 * (z_min + z_max)
 
@@ -113,15 +121,72 @@ def fit_gravity_aligned_obb_from_mesh(mesh: trimesh.Trimesh, label: str = "objec
             cy = float(c_rot[0] * sa_f + c_rot[1] * ca_f)
             best_params = (cx, cy, w_e, d_e, math.degrees(ang) % 360.0)
 
-    cx, cy, wx, dy, yaw_deg = best_params
+    cx, cy, wx, dy, base_yaw = best_params
+    yaw_deg = base_yaw
+    symmetry = "4way"
+    front_verified = False
+
+    if extract_semantic_front:
+        lbl_low = label.lower()
+        surf_pts = (
+            np.asarray(trimesh.sample.sample_surface(mesh, 3072, seed=7)[0], dtype=np.float64)
+            if len(mesh.faces) > 0
+            else verts
+        )
+        if any(k in lbl_low for k in ("bed", "chair", "sofa", "couch")) and "stool" not in lbl_low:
+            upper_mask = surf_pts[:, 2] >= (z_min + 0.65 * hz)
+            if int(upper_mask.sum()) >= 30:
+                upper_xy = surf_pts[upper_mask, :2].mean(axis=0)
+                ca, sa = math.cos(math.radians(-base_yaw)), math.sin(math.radians(-base_yaw))
+                rot_l = np.array([[ca, -sa], [sa, ca]], dtype=np.float64)
+                delta_local = rot_l @ (upper_xy - np.array([cx, cy], dtype=np.float64))
+                rel_u = delta_local[0] / max(wx, 1e-4)
+                rel_v = delta_local[1] / max(dy, 1e-4)
+                if max(abs(rel_u), abs(rel_v)) >= 0.08:
+                    if abs(rel_u) >= abs(rel_v):
+                        yaw_deg = ((base_yaw + 180.0) if rel_u > 0 else base_yaw) % 360.0
+                    else:
+                        yaw_deg = ((base_yaw - 90.0) if rel_v > 0 else (base_yaw + 90.0)) % 360.0
+                        wx, dy = dy, wx
+                    front_verified = True
+                    symmetry = "none"
+        if not front_verified:
+            if dy > wx:
+                wx, dy = dy, wx
+                yaw_deg = (base_yaw + 90.0) % 360.0
+            symmetry = "2way" if (wx / max(dy, 1e-4) >= 1.28) else "4way"
+
     return OrientedBox3D(
         center=(cx, cy, cz),
         extents=(wx, dy, hz),
         yaw_deg=yaw_deg,
         label=label,
-        symmetry="4way",
-        front_axis_verified=False,
+        symmetry=symmetry,
+        front_axis_verified=front_verified,
     )
+
+
+def _select_shard_scenes(
+    manifest: dict[str, Any],
+    shard_index: int = 0,
+    num_shards: int = 1,
+) -> list[dict[str, Any]]:
+    scenes = list(manifest["scenes"])
+    if num_shards <= 1:
+        return scenes
+    if not (0 <= shard_index < num_shards):
+        raise ValueError(f"Invalid shard_index={shard_index} for num_shards={num_shards}")
+    return scenes[shard_index::num_shards]
+
+
+def _seeds_for_scene(
+    sc: dict[str, Any],
+    seeds: Sequence[int],
+    subset_multi_seed_only: bool = False,
+) -> list[int]:
+    if not subset_multi_seed_only or bool(sc.get("is_multi_seed_subset", True)):
+        return list(seeds)
+    return [seeds[0]]
 
 
 def _place_unit_glb_into_world_trimesh(glb_path: Path, box: OrientedBox3D) -> trimesh.Trimesh:
@@ -195,15 +260,22 @@ def _save_prediction_bundle(
 # ---------------------------------------------------------------------------
 # Stage 1: Layer-1 MoGe-2 (`microsoft/moge-2-vitl-normal`)
 # ---------------------------------------------------------------------------
-def run_stage_moge(pilot_dir: Path, work_dir: Path, model_id: str = "microsoft/moge-2-vitl-normal") -> None:
+def run_stage_moge(
+    pilot_dir: Path,
+    work_dir: Path,
+    model_id: str = "microsoft/moge-2-vitl-normal",
+    shard_index: int = 0,
+    num_shards: int = 1,
+) -> None:
     from blender_env.moge_room import MoGe2RoomEstimator
 
     manifest = json.loads((pilot_dir / "pilot_manifest.json").read_text(encoding="utf-8"))
+    shard_scenes = _select_shard_scenes(manifest, shard_index, num_shards)
     moge_dir = work_dir / "moge_cache"
     moge_dir.mkdir(parents=True, exist_ok=True)
 
     est_model = MoGe2RoomEstimator(model_id=model_id)
-    for sc in manifest["scenes"]:
+    for sc in shard_scenes:
         sid = sc["scene_id"]
         npz_p = moge_dir / f"{sid}.npz"
         meta_p = moge_dir / f"{sid}.json"
@@ -237,24 +309,29 @@ def run_stage_hy3d_and_orient(
     seeds: Sequence[int],
     hy3d_model_id: str = "tencent/Hunyuan3D-2",
     oa_repo_dir: Optional[Path] = None,
+    shard_index: int = 0,
+    num_shards: int = 1,
+    subset_multi_seed_only: bool = False,
 ) -> None:
     import torch
     from hy3dgen.shapegen import Hunyuan3DDiTFlowMatchingPipeline
 
     manifest = json.loads((pilot_dir / "pilot_manifest.json").read_text(encoding="utf-8"))
+    shard_scenes = _select_shard_scenes(manifest, shard_index, num_shards)
     shapes_root = work_dir / "hy3d_shapes"
     shapes_root.mkdir(parents=True, exist_ok=True)
     timings_p = shapes_root / "hy3d_timings.json"
     timings: dict[str, float] = json.loads(timings_p.read_text(encoding="utf-8")) if timings_p.exists() else {}
 
-    print(f"[Stage HY3D] Loading shape-only {hy3d_model_id} ...")
+    print(f"[Stage HY3D] Loading shape-only {hy3d_model_id} (shard {shard_index}/{num_shards}, {len(shard_scenes)} scenes) ...")
     pipe = Hunyuan3DDiTFlowMatchingPipeline.from_pretrained(hy3d_model_id)
 
-    for seed in seeds:
-        s_dir = shapes_root / f"seed_{seed}"
-        s_dir.mkdir(parents=True, exist_ok=True)
-        for sc in manifest["scenes"]:
-            sid = sc["scene_id"]
+    for sc in shard_scenes:
+        sid = sc["scene_id"]
+        sc_seeds = _seeds_for_scene(sc, seeds, subset_multi_seed_only)
+        for seed in sc_seeds:
+            s_dir = shapes_root / f"seed_{seed}"
+            s_dir.mkdir(parents=True, exist_ok=True)
             t_scene = 0.0
             for idx, gb in enumerate(sc["gt_boxes"]):
                 out_glb = s_dir / f"{sid}__{idx:02d}_{gb['label']}.glb"
@@ -302,7 +379,7 @@ def run_stage_hy3d_and_orient(
     dino = dino.to(device)
     val_preprocess = AutoImageProcessor.from_pretrained("facebook/dinov2-large")
 
-    for sc in manifest["scenes"]:
+    for sc in shard_scenes:
         sid = sc["scene_id"]
         oa_p = oa_out_dir / f"{sid}.json"
         if oa_p.exists():
@@ -336,12 +413,22 @@ def run_stage_hy3d_and_orient(
 # ---------------------------------------------------------------------------
 # Stage 3: System D (`D_5dof` and `D_7dof` Visible-Surface Pose Solvers)
 # ---------------------------------------------------------------------------
-def run_stage_system_d(pilot_dir: Path, work_dir: Path, seeds: Sequence[int]) -> None:
+def run_stage_system_d(
+    pilot_dir: Path,
+    work_dir: Path,
+    seeds: Sequence[int],
+    shard_index: int = 0,
+    num_shards: int = 1,
+    subset_multi_seed_only: bool = False,
+    dof_list: Sequence[int] = (5, 7),
+) -> None:
     manifest = json.loads((pilot_dir / "pilot_manifest.json").read_text(encoding="utf-8"))
+    shard_scenes = _select_shard_scenes(manifest, shard_index, num_shards)
     hy3d_timings_p = work_dir / "hy3d_shapes" / "hy3d_timings.json"
     hy3d_timings = json.loads(hy3d_timings_p.read_text(encoding="utf-8")) if hy3d_timings_p.exists() else {}
 
-    for sc in manifest["scenes"]:
+    dof_pairs = [(d, f"D_{d}dof") for d in dof_list]
+    for sc in shard_scenes:
         sid = sc["scene_id"]
         moge_npz = np.load(work_dir / "moge_cache" / f"{sid}.npz")
         moge_meta = json.loads((work_dir / "moge_cache" / f"{sid}.json").read_text(encoding="utf-8"))
@@ -355,7 +442,7 @@ def run_stage_system_d(pilot_dir: Path, work_dir: Path, seeds: Sequence[int]) ->
         k_mat = moge_npz["intrinsics_3x3"].astype(np.float64)
         masks = [np.asarray(Image.open(pilot_dir / gb["mask_rel"]).convert("L")) > 127 for gb in sc["gt_boxes"]]
 
-        for seed in seeds:
+        for seed in _seeds_for_scene(sc, seeds, subset_multi_seed_only):
             glb_paths = [
                 work_dir / "hy3d_shapes" / f"seed_{seed}" / f"{sid}__{idx:02d}_{gb['label']}.glb"
                 for idx, gb in enumerate(sc["gt_boxes"])
@@ -380,7 +467,7 @@ def run_stage_system_d(pilot_dir: Path, work_dir: Path, seeds: Sequence[int]) ->
             shared_overhead = float(moge_meta.get("wall_sec", 0.0)) + float(oa_data.get("wall_sec", 0.0)) + float(
                 hy3d_timings.get(f"{sid}__seed_{seed}", 0.0)
             )
-            for dof, sys_tag in ((5, "D_5dof"), (7, "D_7dof")):
+            for dof, sys_tag in dof_pairs:
                 out_json = work_dir / "predictions" / sys_tag / f"seed_{seed}" / f"{sid}.json"
                 if out_json.exists():
                     continue
@@ -407,7 +494,7 @@ def run_stage_system_d(pilot_dir: Path, work_dir: Path, seeds: Sequence[int]) ->
                     world_meshes=world_meshes,
                     extra={"solver_only_sec": round(solver_sec, 4), "shared_backbone_sec": round(shared_overhead, 4)},
                 )
-            print(f"[Stage D] Completed D_5dof & D_7dof for {sid} (seed={seed})")
+            print(f"[Stage D] Completed {[t for _, t in dof_pairs]} for {sid} (seed={seed})")
 
 
 # ---------------------------------------------------------------------------
@@ -418,6 +505,10 @@ def run_stage_system_a(
     work_dir: Path,
     seeds: Sequence[int],
     adapter_dir: str,
+    shard_index: int = 0,
+    num_shards: int = 1,
+    subset_multi_seed_only: bool = False,
+    subset_only: bool = False,
 ) -> None:
     import torch
     from unsloth import FastVisionModel
@@ -425,12 +516,18 @@ def run_stage_system_a(
     from blender_env.vision_priors import MetricDepthPriorExtractor, format_geometry_prior_for_prompt
 
     manifest = json.loads((pilot_dir / "pilot_manifest.json").read_text(encoding="utf-8"))
+    shard_scenes = _select_shard_scenes(manifest, shard_index, num_shards)
+    if subset_only:
+        shard_scenes = [s for s in shard_scenes if bool(s.get("is_multi_seed_subset", True))]
+    if not shard_scenes:
+        print("[Stage A] No scenes assigned to this shard; skipping.")
+        return
     hy3d_timings_p = work_dir / "hy3d_shapes" / "hy3d_timings.json"
     hy3d_timings = json.loads(hy3d_timings_p.read_text(encoding="utf-8")) if hy3d_timings_p.exists() else {}
 
     prior_ext = MetricDepthPriorExtractor(mock_mode=False)
     priors_by_sid: dict[str, dict[str, Any]] = {}
-    for sc in manifest["scenes"]:
+    for sc in shard_scenes:
         sid = sc["scene_id"]
         img = Image.open(pilot_dir / sc["photo_rel"]).convert("RGB")
         w, h = img.size
@@ -443,7 +540,6 @@ def run_stage_system_a(
                     int(round(gb["bbox_2d_px"][2] / w * 1000)),
                     int(round(gb["bbox_2d_px"][3] / h * 1000)),
                 ],
-                "est_height_m": round(float(gb["extents"][2]), 2),
             }
             for gb in sc["gt_boxes"]
         ]
@@ -451,7 +547,7 @@ def run_stage_system_a(
     prior_ext.offload()
     _free_cuda()
 
-    print(f"[Stage A] Loading Phase 13 7B LoRA adapter from {adapter_dir} ...")
+    print(f"[Stage A] Loading Phase 13 7B LoRA adapter from {adapter_dir} ({len(shard_scenes)} scenes) ...")
     model, processor = FastVisionModel.from_pretrained(model_name=adapter_dir, load_in_4bit=True)
     FastVisionModel.for_inference(model)
     if hasattr(processor, "image_processor") and hasattr(processor.image_processor, "size"):
@@ -459,9 +555,9 @@ def run_stage_system_a(
         processor.image_processor.size["longest_edge"] = 384 * 384
     device = next(model.parameters()).device
 
-    for seed in seeds:
-        for sc in manifest["scenes"]:
-            sid = sc["scene_id"]
+    for sc in shard_scenes:
+        sid = sc["scene_id"]
+        for seed in _seeds_for_scene(sc, seeds, subset_multi_seed_only):
             out_json = work_dir / "predictions" / "A_phase13_7b" / f"seed_{seed}" / f"{sid}.json"
             if out_json.exists():
                 continue
@@ -584,6 +680,9 @@ def run_stage_midi(
     work_dir: Path,
     seeds: Sequence[int],
     midi_repo_dir: Path,
+    shard_index: int = 0,
+    num_shards: int = 1,
+    subset_multi_seed_only: bool = False,
 ) -> None:
     import torch
 
@@ -591,7 +690,8 @@ def run_stage_midi(
     from scripts.inference_midi import prepare_pipeline, run_midi
 
     manifest = json.loads((pilot_dir / "pilot_manifest.json").read_text(encoding="utf-8"))
-    print("[Stage MIDI] Loading VAST-AI/MIDI-3D pipeline (bfloat16) ...")
+    shard_scenes = _select_shard_scenes(manifest, shard_index, num_shards)
+    print(f"[Stage MIDI] Loading VAST-AI/MIDI-3D pipeline (bfloat16, {len(shard_scenes)} scenes) ...")
     pipe = prepare_pipeline("cuda", torch.bfloat16)
 
     # Map MIDI Y-up -> Z-up (+90 deg around X)
@@ -605,9 +705,9 @@ def run_stage_midi(
         dtype=np.float64,
     )
 
-    for seed in seeds:
-        for sc in manifest["scenes"]:
-            sid = sc["scene_id"]
+    for sc in shard_scenes:
+        sid = sc["scene_id"]
+        for seed in _seeds_for_scene(sc, seeds, subset_multi_seed_only):
             out_json = work_dir / "predictions" / "B_midi" / f"seed_{seed}" / f"{sid}.json"
             if out_json.exists():
                 continue
@@ -661,6 +761,9 @@ def run_stage_sam3d(
     seeds: Sequence[int],
     sam3d_repo_dir: Path,
     ckpt_config_path: Path,
+    shard_index: int = 0,
+    num_shards: int = 1,
+    subset_multi_seed_only: bool = False,
 ) -> None:
     import torch
     from pytorch3d.transforms import quaternion_to_matrix
@@ -675,14 +778,15 @@ def run_stage_sam3d(
     from sam3d_objects.data.dataset.tdfy.transforms_3d import compose_transform
 
     manifest = json.loads((pilot_dir / "pilot_manifest.json").read_text(encoding="utf-8"))
-    print(f"[Stage SAM3D] Loading facebook/sam-3d-objects from {ckpt_config_path} ...")
+    shard_scenes = _select_shard_scenes(manifest, shard_index, num_shards)
+    print(f"[Stage SAM3D] Loading facebook/sam-3d-objects from {ckpt_config_path} ({len(shard_scenes)} scenes) ...")
     sam3d_inf = Inference(str(ckpt_config_path), compile=False)
 
     zup_to_yup = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]], dtype=np.float64)
 
-    for seed in seeds:
-        for sc in manifest["scenes"]:
-            sid = sc["scene_id"]
+    for sc in shard_scenes:
+        sid = sc["scene_id"]
+        for seed in _seeds_for_scene(sc, seeds, subset_multi_seed_only):
             c0_json = work_dir / "predictions" / "C0_sam3d_raw" / f"seed_{seed}" / f"{sid}.json"
             c1_json = work_dir / "predictions" / "C1_sam3d_cleaned" / f"seed_{seed}" / f"{sid}.json"
             if c0_json.exists() and c1_json.exists():
@@ -795,15 +899,118 @@ def run_stage_sam3d(
 
 
 # ---------------------------------------------------------------------------
-# Stage 7: Unified Evaluation, Paired Bootstrap Margins†, & Gate Check
+# Stage 7: Unified Evaluation, Shard Aggregation, Bootstrap CIs, & S1 Gate
 # ---------------------------------------------------------------------------
-def run_stage_evaluate(pilot_dir: Path, work_dir: Path, seeds: Sequence[int]) -> dict[str, Any]:
+def _summarize_per_scene_records(
+    per_scene_by_system: dict[str, dict[str, list[dict[str, Any]]]],
+    dataset_filter: Optional[str] = None,
+) -> dict[str, Any]:
     from benchmarks.run_s1_bakeoff import compute_paired_bootstrap_margins
 
+    filtered: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    for sys_name, by_sid in per_scene_by_system.items():
+        sub = {
+            sid: [r for r in runs if (dataset_filter is None or r.get("dataset") == dataset_filter)]
+            for sid, runs in by_sid.items()
+        }
+        filtered[sys_name] = {sid: runs for sid, runs in sub.items() if runs}
+
+    summaries: dict[str, Any] = {}
+    for sys_name, by_sid in sorted(filtered.items()):
+        runs = [r for sr in by_sid.values() for r in sr]
+        if not runs:
+            continue
+        metric_scales = [r["unaligned_scale_error_pct"] for r in runs if r.get("unaligned_scale_error_pct") is not None]
+        yaws = [r["yaw_error_deg"] for r in runs if r.get("yaw_error_deg") is not None]
+        midi_f1s = [r["midi_native_fscore_tau01"] for r in runs if r.get("midi_native_fscore_tau01") is not None]
+        walls = [float(r["wall_sec"]) for r in runs if r.get("wall_sec") is not None]
+        summaries[sys_name] = {
+            "runs_count": len(runs),
+            "scenes_count": len(by_sid),
+            "mean_aligned_box_iou": round(float(np.mean([r["aligned_mean_box_iou"] for r in runs])), 4),
+            "mean_aligned_box_f1_at_25": round(float(np.mean([r["aligned_box_f1_at_25"] for r in runs])), 4),
+            "mean_fscore_5cm": round(float(np.mean([r["aligned_fscore_5cm"] for r in runs])), 4),
+            "mean_fscore_10cm": round(float(np.mean([r["aligned_fscore_10cm"] for r in runs])), 4),
+            "mean_chamfer_l1_m": round(float(np.mean([r["aligned_chamfer_l1_m"] for r in runs])), 4),
+            "mean_yaw_error_deg": round(float(np.mean(yaws)), 2) if yaws else None,
+            "mean_midi_native_fscore_tau01": round(float(np.mean(midi_f1s)), 4) if midi_f1s else None,
+            "mean_unaligned_scale_error_pct": round(float(np.mean(metric_scales)), 2) if metric_scales else None,
+            "mean_wall_sec_per_scene": round(float(np.mean(walls)), 3) if walls else None,
+        }
+
+    non_empty = {k: v for k, v in filtered.items() if v}
+    bootstrap = compute_paired_bootstrap_margins(non_empty) if len(non_empty) >= 2 else {}
+    return {"system_summaries": summaries, "bootstrap_and_margins": bootstrap}
+
+
+def _finalize_s1_report(
+    per_scene_by_system: dict[str, dict[str, list[dict[str, Any]]]],
+    benchmark_name: str,
+    seeds: Sequence[int],
+    out_p: Path,
+) -> dict[str, Any]:
+    overall = _summarize_per_scene_records(per_scene_by_system, dataset_filter=None)
+    hs_block = _summarize_per_scene_records(per_scene_by_system, dataset_filter="hypersim")
+    tf_block = _summarize_per_scene_records(per_scene_by_system, dataset_filter="3d_front")
+
+    # Evaluate S1 Gate against locked S1.1 pilot margins† (ΔBoxIoU† = 0.1272, ΔF1@5cm† = 0.1671) + 95% paired bootstrap CIs
+    ov_sum = overall["system_summaries"]
+    report = {
+        "dataset": benchmark_name,
+        "seeds": list(seeds),
+        "system_summaries": ov_sum,
+        "bootstrap_and_margins": overall["bootstrap_and_margins"],
+        "by_benchmark": {
+            "hypersim": hs_block,
+            "3d_front": tf_block,
+        },
+        "per_scene_results": per_scene_by_system,
+    }
+    out_p.write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+    print(f"\n=== {benchmark_name.upper()} OVERALL SUMMARY ===")
+    for k, v in ov_sum.items():
+        yaw_str = f" | YawErr={v['mean_yaw_error_deg']:.1f}deg" if v.get("mean_yaw_error_deg") is not None else ""
+        print(
+            f"  {k:<20} | Scenes={v['scenes_count']:2d} (runs={v['runs_count']:3d}) "
+            f"| BoxIoU={v['mean_aligned_box_iou']:.4f} | F1@5cm={v['mean_fscore_5cm']:.4f} "
+            f"| F1@10cm={v['mean_fscore_10cm']:.4f} | Chamfer={v['mean_chamfer_l1_m']*100:.1f}cm"
+            f"{yaw_str} | sec/scene={v['mean_wall_sec_per_scene']:.2f}s"
+        )
+    for ds_label, blk in (("HYPERSIM (Visible-Surface + Metric Scale)", hs_block), ("3D-FRONT (Full-Surface + Verified Yaw)", tf_block)):
+        if blk["system_summaries"]:
+            print(f"\n--- {ds_label} ---")
+            for k, v in blk["system_summaries"].items():
+                extra = ""
+                if v.get("mean_unaligned_scale_error_pct") is not None:
+                    extra += f" | ScaleErr={v['mean_unaligned_scale_error_pct']:.1f}%"
+                if v.get("mean_yaw_error_deg") is not None:
+                    extra += f" | YawErr={v['mean_yaw_error_deg']:.1f}deg"
+                if v.get("mean_midi_native_fscore_tau01") is not None:
+                    extra += f" | MIDI_F1@0.1={v['mean_midi_native_fscore_tau01']:.4f}"
+                print(
+                    f"  {k:<20} | Scenes={v['scenes_count']:2d} | BoxIoU={v['mean_aligned_box_iou']:.4f} "
+                    f"| F1@5cm={v['mean_fscore_5cm']:.4f} | F1@10cm={v['mean_fscore_10cm']:.4f} "
+                    f"| Chamfer={v['mean_chamfer_l1_m']*100:.1f}cm{extra}"
+                )
+    print(f"\nSaved report -> {out_p}")
+    return report
+
+
+def run_stage_evaluate(
+    pilot_dir: Path,
+    work_dir: Path,
+    seeds: Sequence[int],
+    shard_index: int = 0,
+    num_shards: int = 1,
+    subset_multi_seed_only: bool = False,
+    enforce_pilot_exclusion: bool = False,
+) -> dict[str, Any]:
     manifest = json.loads((pilot_dir / "pilot_manifest.json").read_text(encoding="utf-8"))
-    scenes = manifest["scenes"]
-    # Disjointness check against S3 600 + Nano Banana 12 (omit pilot_ids_path here because THIS IS the S1 pilot!)
-    assert_disjoint_scene_ids([s["scene_id"] for s in scenes])
+    shard_scenes = _select_shard_scenes(manifest, shard_index, num_shards)
+    pilot_excl_p = (REPO_ROOT / "outputs" / "s0_audit" / "s1_pilot_scene_ids.json") if enforce_pilot_exclusion else None
+    check_ids = [s["scene_id"] for s in shard_scenes] + [s["raw_scene_name"] for s in shard_scenes if "raw_scene_name" in s]
+    assert_disjoint_scene_ids(check_ids, pilot_ids_path=pilot_excl_p)
 
     pred_root = work_dir / "predictions"
     systems = sorted([d.name for d in pred_root.iterdir() if d.is_dir()]) if pred_root.exists() else []
@@ -811,11 +1018,13 @@ def run_stage_evaluate(pilot_dir: Path, work_dir: Path, seeds: Sequence[int]) ->
         raise RuntimeError(f"No system predictions found under {pred_root}")
 
     per_scene_by_system: dict[str, dict[str, list[dict[str, Any]]]] = {s: {} for s in systems}
-    timings_by_system: dict[str, list[float]] = {s: [] for s in systems}
 
-    for sc in scenes:
+    for sc_idx, sc in enumerate(shard_scenes):
         sid = sc["scene_id"]
-        gt_vis_pts = np.load(pilot_dir / sc["gt_visible_points_rel"]).astype(np.float64)
+        ds_name = str(sc.get("dataset", "hypersim")).strip().lower()
+        is_metric_gt = bool(sc.get("is_metric_gt", ds_name == "hypersim"))
+        pts_rel = sc.get("gt_points_rel") or sc.get("gt_visible_points_rel")
+        gt_pts = np.load(pilot_dir / pts_rel).astype(np.float64)
         c2w_gl = np.asarray(sc["cam_to_world_opengl_4x4"], dtype=np.float64)
         proj_gl = np.asarray(sc["proj_opengl_4x4"], dtype=np.float64)
         gt_boxes = [
@@ -824,143 +1033,179 @@ def run_stage_evaluate(pilot_dir: Path, work_dir: Path, seeds: Sequence[int]) ->
                 extents=tuple(gb["extents"]),
                 yaw_deg=float(gb["yaw_deg"]),
                 label=str(gb["label"]),
-                symmetry="4way",
-                front_axis_verified=False,
+                symmetry=str(gb.get("symmetry", "4way")),
+                front_axis_verified=bool(gb.get("front_axis_verified", False)),
             )
             for gb in sc["gt_boxes"]
         ]
 
+        sc_seeds = _seeds_for_scene(sc, seeds, subset_multi_seed_only)
         for sys_name in systems:
-            for seed in seeds:
+            for seed in sc_seeds:
                 p_json = pred_root / sys_name / f"seed_{seed}" / f"{sid}.json"
                 if not p_json.exists():
                     continue
                 pdata = json.loads(p_json.read_text(encoding="utf-8"))
-                timings_by_system[sys_name].append(float(pdata["wall_sec"]))
 
                 pred_boxes: list[OrientedBox3D] = []
                 pred_meshes: list[trimesh.Trimesh] = []
                 for obj in pdata["objects"]:
-                    pred_boxes.append(
-                        OrientedBox3D(
-                            center=tuple(obj["center"]),
-                            extents=tuple(obj["extents"]),
-                            yaw_deg=float(obj["yaw_deg"]),
-                            label=str(obj["label"]),
-                            symmetry="4way",
-                            front_axis_verified=False,
-                        )
-                    )
                     loaded = trimesh.load(str(work_dir / obj["mesh_rel"]), force="mesh")
                     if isinstance(loaded, trimesh.Scene):
                         loaded = loaded.to_geometry() if hasattr(loaded, "to_geometry") else loaded.dump(concatenate=True)
                     pred_meshes.append(loaded)
+                    if ds_name == "3d_front":
+                        # Extract canonical backrest/headboard front yaw identically across all 5 systems from mesh geometry
+                        pred_boxes.append(
+                            fit_gravity_aligned_obb_from_mesh(
+                                loaded,
+                                label=str(obj["label"]),
+                                extract_semantic_front=True,
+                            )
+                        )
+                    else:
+                        pred_boxes.append(
+                            OrientedBox3D(
+                                center=tuple(obj["center"]),
+                                extents=tuple(obj["extents"]),
+                                yaw_deg=float(obj["yaw_deg"]),
+                                label=str(obj["label"]),
+                                symmetry="4way",
+                                front_axis_verified=False,
+                            )
+                        )
 
                 tm_scene = trimesh.Scene(pred_meshes)
                 cat_mesh = tm_scene.to_geometry() if hasattr(tm_scene, "to_geometry") else tm_scene.dump(concatenate=True)
                 pred_surf_pts = (
-                    np.asarray(trimesh.sample.sample_surface(cat_mesh, 10000, seed=19)[0], dtype=np.float64)
+                    np.asarray(trimesh.sample.sample_surface(cat_mesh, 12000, seed=19)[0], dtype=np.float64)
                     if len(cat_mesh.faces) > 0
                     else np.zeros((0, 3), dtype=np.float64)
                 )
 
-                # Same-count 1-to-1 correspondence indices when object count matches input masks (A, C0, C1, D);
-                # automatic trimmed Sim(3) ICP fallback when count differs (e.g. MIDI merged/dropped instances).
                 corrs = [(i, i) for i in range(len(gt_boxes))] if len(pred_boxes) == len(gt_boxes) else None
-                sim3 = estimate_scene_sim3(
-                    pred_boxes=pred_boxes,
-                    gt_boxes=gt_boxes,
-                    pred_pts=pred_surf_pts,
-                    gt_pts=gt_vis_pts,
-                    correspondence_indices=corrs,
-                )
-
-                # Transform predicted meshes by the shared Sim(3) alignment, then raycast visible surfaces from Hypersim camera!
-                aligned_meshes = []
-                for pm in pred_meshes:
-                    pmc = pm.copy()
-                    pmc.vertices = sim3.apply_points(np.asarray(pmc.vertices, dtype=np.float64))
-                    aligned_meshes.append(pmc)
-                aligned_scene = trimesh.Scene(aligned_meshes)
-                vis_pred_pts = sample_visible_surface_from_trimesh(
-                    aligned_scene,
-                    cam_to_world_4x4=c2w_gl,
-                    proj_4x4=proj_gl,
-                    width=200,
-                    height=150,
-                )
-                if len(vis_pred_pts) < 32 and len(pred_surf_pts) > 0:
-                    # Fallback if Sim(3)-aligned mesh fell slightly outside frustum: use aligned surface points directly
-                    vis_pred_pts = sim3.apply_points(pred_surf_pts)
-
-                vis_pc = compute_pointcloud_metrics(vis_pred_pts, gt_vis_pts)
                 res = evaluate_scene_reconstruction(
                     scene_id=sid,
-                    dataset="hypersim",
+                    dataset=ds_name,
                     pred_boxes=pred_boxes,
                     gt_boxes=gt_boxes,
                     pred_points=pred_surf_pts,
-                    gt_points=gt_vis_pts,
-                    is_metric_prediction=bool(pdata["is_metric_prediction"]),
+                    gt_points=gt_pts,
+                    is_metric_prediction=bool(pdata["is_metric_prediction"]) and is_metric_gt,
                     correspondence_indices=corrs,
+                    pilot_ids_path=pilot_excl_p,
                 )
 
                 rec = {
                     **res.to_dict(),
-                    # Primary Hypersim surface metric is visible-surface F-score & Chamfer (Plan §3.1)
-                    "aligned_fscore_5cm": round(vis_pc["fscore_5cm"], 5),
-                    "aligned_fscore_10cm": round(vis_pc["fscore_10cm"], 5),
-                    "aligned_chamfer_l1_m": round(vis_pc["chamfer_l1_m"], 5),
-                    "vis_fscore_5cm": round(vis_pc["fscore_5cm"], 5),
-                    "vis_fscore_10cm": round(vis_pc["fscore_10cm"], 5),
-                    "vis_chamfer_l1_m": round(vis_pc["chamfer_l1_m"], 5),
                     "seed": seed,
                     "wall_sec": pdata["wall_sec"],
                 }
+
+                if ds_name == "hypersim":
+                    sim3 = estimate_scene_sim3(
+                        pred_boxes=pred_boxes,
+                        gt_boxes=gt_boxes,
+                        pred_pts=pred_surf_pts,
+                        gt_pts=gt_pts,
+                        correspondence_indices=corrs,
+                    )
+                    aligned_meshes = []
+                    for pm in pred_meshes:
+                        pmc = pm.copy()
+                        pmc.vertices = sim3.apply_points(np.asarray(pmc.vertices, dtype=np.float64))
+                        aligned_meshes.append(pmc)
+                    vis_pred_pts = sample_visible_surface_from_trimesh(
+                        trimesh.Scene(aligned_meshes),
+                        cam_to_world_4x4=c2w_gl,
+                        proj_4x4=proj_gl,
+                        width=200,
+                        height=150,
+                    )
+                    if len(vis_pred_pts) < 32 and len(pred_surf_pts) > 0:
+                        vis_pred_pts = sim3.apply_points(pred_surf_pts)
+                    vis_pc = compute_pointcloud_metrics(vis_pred_pts, gt_pts)
+                    rec["aligned_fscore_5cm"] = round(vis_pc["fscore_5cm"], 5)
+                    rec["aligned_fscore_10cm"] = round(vis_pc["fscore_10cm"], 5)
+                    rec["aligned_chamfer_l1_m"] = round(vis_pc["chamfer_l1_m"], 5)
+                    rec["vis_fscore_5cm"] = round(vis_pc["fscore_5cm"], 5)
+                    rec["vis_fscore_10cm"] = round(vis_pc["fscore_10cm"], 5)
+                    rec["vis_chamfer_l1_m"] = round(vis_pc["chamfer_l1_m"], 5)
+                else:
+                    # 3D-FRONT: full-scene surface F-score & Chamfer (already in res), plus MIDI native [-1,1]^3 tau=0.1 F-score
+                    sim3 = estimate_scene_sim3(
+                        pred_boxes=pred_boxes,
+                        gt_boxes=gt_boxes,
+                        pred_pts=pred_surf_pts,
+                        gt_pts=gt_pts,
+                        correspondence_indices=corrs,
+                    )
+                    al_pts = sim3.apply_points(pred_surf_pts) if len(pred_surf_pts) > 0 else pred_surf_pts
+                    m_per_midi = float(sc.get("meters_per_midi_unit", 1.7))
+                    tau_m = 0.10 * m_per_midi
+                    tag = f"{int(round(tau_m * 100))}cm"
+                    midi_pc = compute_pointcloud_metrics(al_pts, gt_pts, thresholds=(tau_m,))
+                    rec["midi_native_fscore_tau01"] = round(midi_pc[f"fscore_{tag}"], 5)
+                    rec["vis_fscore_5cm"] = rec["aligned_fscore_5cm"]
+                    rec["vis_fscore_10cm"] = rec["aligned_fscore_10cm"]
+                    rec["vis_chamfer_l1_m"] = rec["aligned_chamfer_l1_m"]
+
                 per_scene_by_system[sys_name].setdefault(sid, []).append(rec)
+        print(f"[Stage Eval {sc_idx+1}/{len(shard_scenes)}] Scored {sid} ({ds_name})")
 
-    bootstrap = compute_paired_bootstrap_margins(per_scene_by_system)
-    summaries: dict[str, Any] = {}
-    for sys_name in systems:
-        runs = [r for sr in per_scene_by_system[sys_name].values() for r in sr]
-        if not runs:
-            continue
-        metric_scales = [r["unaligned_scale_error_pct"] for r in runs if r["unaligned_scale_error_pct"] is not None]
-        summaries[sys_name] = {
-            "runs_count": len(runs),
-            "scenes_count": len(per_scene_by_system[sys_name]),
-            "mean_aligned_box_iou": round(float(np.mean([r["aligned_mean_box_iou"] for r in runs])), 4),
-            "mean_aligned_box_f1_at_25": round(float(np.mean([r["aligned_box_f1_at_25"] for r in runs])), 4),
-            "mean_visible_fscore_5cm": round(float(np.mean([r["vis_fscore_5cm"] for r in runs])), 4),
-            "mean_visible_fscore_10cm": round(float(np.mean([r["vis_fscore_10cm"] for r in runs])), 4),
-            "mean_visible_chamfer_l1_m": round(float(np.mean([r["vis_chamfer_l1_m"] for r in runs])), 4),
-            "mean_unaligned_scale_error_pct": round(float(np.mean(metric_scales)), 2) if metric_scales else None,
-            "mean_wall_sec_per_scene": round(float(np.mean(timings_by_system[sys_name])), 3),
+    if num_shards > 1:
+        shard_out = work_dir / f"shard_{shard_index}_of_{num_shards}_eval_records.json"
+        shard_payload = {
+            "benchmark": manifest.get("benchmark", manifest.get("dataset", "phase_s1_bakeoff")),
+            "shard_index": shard_index,
+            "num_shards": num_shards,
+            "seeds": list(seeds),
+            "per_scene_results": per_scene_by_system,
         }
+        shard_out.write_text(json.dumps(shard_payload, indent=2), encoding="utf-8")
+        print(f"[Stage Eval] Saved shard {shard_index}/{num_shards} records -> {shard_out}")
+        return _finalize_s1_report(
+            per_scene_by_system,
+            benchmark_name=f"{shard_payload['benchmark']}_shard_{shard_index}_of_{num_shards}",
+            seeds=seeds,
+            out_p=work_dir / f"s1_shard_{shard_index}_report.json",
+        )
 
-    report = {
-        "dataset": "hypersim_official_test_split_10scene_pilot",
-        "seeds": list(seeds),
-        "system_summaries": summaries,
-        "bootstrap_and_margins": bootstrap,
-        "per_scene_results": per_scene_by_system,
-    }
-    out_p = work_dir / "s1_pilot_cloud_report.json"
-    out_p.write_text(json.dumps(report, indent=2), encoding="utf-8")
-    print("\n=== PHASE S1 10-SCENE PILOT SUMMARY ===")
-    for k, v in summaries.items():
-        print(f"  {k:<20} | BoxIoU={v['mean_aligned_box_iou']:.4f} | VisF1@5cm={v['mean_visible_fscore_5cm']:.4f} | VisF1@10cm={v['mean_visible_fscore_10cm']:.4f} | Chamfer={v['mean_visible_chamfer_l1_m']*100:.1f}cm | sec/scene={v['mean_wall_sec_per_scene']:.2f}s")
-    print(f"Recommended margins†: {bootstrap['recommended_margins_dagger']}")
-    print(f"Saved report -> {out_p}")
-    return report
+    bname = str(manifest.get("benchmark") or manifest.get("dataset") or "hypersim_official_test_split_10scene_pilot")
+    out_name = "s1_full_cloud_report.json" if enforce_pilot_exclusion else "s1_pilot_cloud_report.json"
+    return _finalize_s1_report(per_scene_by_system, benchmark_name=bname, seeds=seeds, out_p=work_dir / out_name)
+
+
+def run_stage_merge_shards(work_dir: Path, seeds: Sequence[int], out_report_name: str = "s1_full_cloud_report.json") -> dict[str, Any]:
+    shard_files = sorted(work_dir.glob("shard_*_of_*_eval_records.json"))
+    if not shard_files:
+        raise RuntimeError(f"No shard_*_of_*_eval_records.json files found in {work_dir}")
+
+    merged: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    bname = "phase_s1_full_80scene_bakeoff"
+    for sf in shard_files:
+        d = json.loads(sf.read_text(encoding="utf-8"))
+        bname = str(d.get("benchmark", bname))
+        for sys_name, by_sid in d["per_scene_results"].items():
+            sys_bucket = merged.setdefault(sys_name, {})
+            for sid, runs in by_sid.items():
+                sys_bucket[sid] = runs
+    print(f"[Merge Shards] Merged {len(shard_files)} shard files across systems={sorted(merged.keys())}")
+    return _finalize_s1_report(merged, benchmark_name=bname, seeds=seeds, out_p=work_dir / out_report_name)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Phase S1 Isolated Cloud Bake-Off Stage Runner")
-    parser.add_argument("--stage", required=True, choices=("moge", "hy3d_orient", "system_d", "system_a", "midi", "sam3d", "evaluate"))
-    parser.add_argument("--pilot-dir", type=Path, required=True)
+    parser.add_argument("--stage", required=True, choices=("moge", "hy3d_orient", "system_d", "system_a", "midi", "sam3d", "evaluate", "merge_shards"))
+    parser.add_argument("--pilot-dir", type=Path, default=Path("/workspace/s1_full_benchmark"))
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--seeds", type=str, default="0,1,2")
+    parser.add_argument("--shard-index", type=int, default=0)
+    parser.add_argument("--num-shards", type=int, default=1)
+    parser.add_argument("--subset-multi-seed-only", action="store_true", help="Run all seeds on 20-scene subset and seed 0 elsewhere")
+    parser.add_argument("--system-a-subset-only", action="store_true", help="Cap System A at the 20-scene multi-seed subset")
+    parser.add_argument("--dof-list", type=str, default="5,7", help="Comma-separated DoF solvers for System D (e.g. '5' in S1.2)")
+    parser.add_argument("--enforce-pilot-exclusion", action="store_true", help="Assert zero overlap with S1.1 pilot IDs")
     parser.add_argument("--moge-model", type=str, default="microsoft/moge-2-vitl-normal")
     parser.add_argument("--hy3d-model", type=str, default="tencent/Hunyuan3D-2")
     parser.add_argument("--adapter-dir", type=str, default="/workspace/phase13_7b_adapter")
@@ -971,22 +1216,76 @@ def main() -> None:
     args = parser.parse_args()
 
     seeds = [int(s.strip()) for s in args.seeds.split(",") if s.strip()]
+    dofs = [int(x.strip()) for x in args.dof_list.split(",") if x.strip()]
     args.work_dir.mkdir(parents=True, exist_ok=True)
 
     if args.stage == "moge":
-        run_stage_moge(args.pilot_dir, args.work_dir, model_id=args.moge_model)
+        run_stage_moge(args.pilot_dir, args.work_dir, model_id=args.moge_model, shard_index=args.shard_index, num_shards=args.num_shards)
     elif args.stage == "hy3d_orient":
-        run_stage_hy3d_and_orient(args.pilot_dir, args.work_dir, seeds=seeds, hy3d_model_id=args.hy3d_model, oa_repo_dir=args.oa_repo_dir)
+        run_stage_hy3d_and_orient(
+            args.pilot_dir,
+            args.work_dir,
+            seeds=seeds,
+            hy3d_model_id=args.hy3d_model,
+            oa_repo_dir=args.oa_repo_dir,
+            shard_index=args.shard_index,
+            num_shards=args.num_shards,
+            subset_multi_seed_only=args.subset_multi_seed_only,
+        )
     elif args.stage == "system_d":
-        run_stage_system_d(args.pilot_dir, args.work_dir, seeds=seeds)
+        run_stage_system_d(
+            args.pilot_dir,
+            args.work_dir,
+            seeds=seeds,
+            shard_index=args.shard_index,
+            num_shards=args.num_shards,
+            subset_multi_seed_only=args.subset_multi_seed_only,
+            dof_list=dofs,
+        )
     elif args.stage == "system_a":
-        run_stage_system_a(args.pilot_dir, args.work_dir, seeds=seeds, adapter_dir=args.adapter_dir)
+        run_stage_system_a(
+            args.pilot_dir,
+            args.work_dir,
+            seeds=seeds,
+            adapter_dir=args.adapter_dir,
+            shard_index=args.shard_index,
+            num_shards=args.num_shards,
+            subset_multi_seed_only=args.subset_multi_seed_only,
+            subset_only=args.system_a_subset_only,
+        )
     elif args.stage == "midi":
-        run_stage_midi(args.pilot_dir, args.work_dir, seeds=seeds, midi_repo_dir=args.midi_repo_dir)
+        run_stage_midi(
+            args.pilot_dir,
+            args.work_dir,
+            seeds=seeds,
+            midi_repo_dir=args.midi_repo_dir,
+            shard_index=args.shard_index,
+            num_shards=args.num_shards,
+            subset_multi_seed_only=args.subset_multi_seed_only,
+        )
     elif args.stage == "sam3d":
-        run_stage_sam3d(args.pilot_dir, args.work_dir, seeds=seeds, sam3d_repo_dir=args.sam3d_repo_dir, ckpt_config_path=args.sam3d_config)
+        run_stage_sam3d(
+            args.pilot_dir,
+            args.work_dir,
+            seeds=seeds,
+            sam3d_repo_dir=args.sam3d_repo_dir,
+            ckpt_config_path=args.sam3d_config,
+            shard_index=args.shard_index,
+            num_shards=args.num_shards,
+            subset_multi_seed_only=args.subset_multi_seed_only,
+        )
     elif args.stage == "evaluate":
-        run_stage_evaluate(args.pilot_dir, args.work_dir, seeds=seeds)
+        run_stage_evaluate(
+            args.pilot_dir,
+            args.work_dir,
+            seeds=seeds,
+            shard_index=args.shard_index,
+            num_shards=args.num_shards,
+            subset_multi_seed_only=args.subset_multi_seed_only,
+            enforce_pilot_exclusion=args.enforce_pilot_exclusion,
+        )
+    elif args.stage == "merge_shards":
+        run_stage_merge_shards(args.work_dir, seeds=seeds)
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ Responsibilities:
   2. Infer indoor vs. outdoor strictly from image pixels & depth/mask statistics (never caption keywords).
   3. Estimate 3D gravity (`up_cam`) from floor/ceiling surface normals via RANSAC, or fallback to the cross-product
      of two non-parallel vertical wall normals when floor/ceiling is occluded.
+     Weakly supported estimates set `low_confidence_gravity = True`; if they also imply a large roll, use a level camera.
   4. Handle occluded floors (`< 8%` visible floor coverage): anchor `Z = 0` at the lowest 3D bottom point among
      detected objects not touching the image border or occluded at their base; otherwise fall back to `1.45m` camera
      height and flag `low_confidence_floor = True`.
@@ -53,6 +54,8 @@ class Layer1RoomEstimate:
     normals_world: Optional[np.ndarray]  # (H, W, 3) unit surface normals in world frame
     valid_mask: np.ndarray  # (H, W) bool
     outdoor_facades: list[dict[str, Any]] = field(default_factory=list)
+    gravity_support: float = 1.0  # Share of floor/ceiling/wall normals consistent with the chosen up vector
+    low_confidence_gravity: bool = False
 
     def summary_dict(self) -> dict[str, Any]:
         d = {
@@ -67,6 +70,8 @@ class Layer1RoomEstimate:
             "roll_deg": round(self.roll_deg, 2),
             "visible_floor_fraction": round(self.visible_floor_fraction, 4),
             "low_confidence_floor": self.low_confidence_floor,
+            "gravity_support": round(self.gravity_support, 3),
+            "low_confidence_gravity": self.low_confidence_gravity,
             "floor_rgb": [round(c, 3) for c in self.floor_rgb],
             "wall_rgb": [round(c, 3) for c in self.wall_rgb],
             "window_side": self.window_side,
@@ -223,6 +228,52 @@ def _estimate_up_vector_cam(
     return default_up
 
 
+# In the S1 pilot, 9 correct scenes had support >= 0.74 and the one failure (34 deg error) had 0.41.
+MIN_GRAVITY_SUPPORT = 0.60
+MAX_UNSUPPORTED_ROLL_DEG = 20.0
+
+
+def _gravity_support(up_cam: np.ndarray, normals_cam: np.ndarray, valid_mask: np.ndarray) -> float:
+    """Share of candidate floor/ceiling/wall normals that agree with `up_cam` (parallel, or perpendicular for walls)."""
+    h, w = valid_mask.shape
+    step = max(1, int(math.sqrt((h * w) / 4096)))
+    m_sub = valid_mask[::step, ::step]
+    y = np.broadcast_to(np.linspace(0.0, 1.0, m_sub.shape[0])[:, None], m_sub.shape)[m_sub]
+    n = normals_cam[::step, ::step][m_sub]
+    horiz = np.vstack([n[(y > 0.35) & (n[:, 1] < -0.55)], -n[(y < 0.40) & (n[:, 1] > 0.55)]])
+    walls = n[np.abs(n[:, 1]) < 0.45]
+    total = len(horiz) + len(walls)
+    if total < 32:
+        return 0.0
+    agree = np.sum(horiz @ up_cam > math.cos(math.radians(10.0))) + np.sum(
+        np.abs(walls @ up_cam) < math.sin(math.radians(6.0))
+    )
+    return float(agree) / float(total)
+
+
+def _estimate_gravity(
+    points_cam: np.ndarray,
+    normals_cam: np.ndarray,
+    valid_mask: np.ndarray,
+) -> tuple[np.ndarray, float, bool]:
+    """Return `(up_cam, support, low_confidence)`.
+
+    Stairs or sloped ceilings can win the normal vote and tilt the whole scene. Photos are rarely rolled far, so a
+    large roll with weak support is replaced by the best-supported camera-level (zero-roll) up vector.
+    """
+    up = _estimate_up_vector_cam(points_cam, normals_cam, valid_mask)
+    support = _gravity_support(up, normals_cam, valid_mask)
+    low_confidence = support < MIN_GRAVITY_SUPPORT
+    _, _, roll_deg = _build_cam_to_world_rotation(up)
+    if low_confidence and abs(roll_deg) > MAX_UNSUPPORTED_ROLL_DEG:
+        pitches = np.radians(np.arange(-45.0, 45.5, 1.0))
+        level = [np.array([0.0, -math.cos(p), math.sin(p)], dtype=np.float64) for p in pitches]
+        scores = [_gravity_support(u, normals_cam, valid_mask) for u in level]
+        best = int(np.argmax(scores))
+        up, support = level[best], scores[best]
+    return up, support, low_confidence
+
+
 def _build_cam_to_world_rotation(up_cam: np.ndarray) -> tuple[np.ndarray, float, float]:
     """Build `R_c2w (3, 3)` mapping OpenCV camera coords (`+X right, +Y down, +Z fwd`) to Blender world
     (`+X right, +Y fwd, +Z up`) such that `R_c2w @ up_cam == [0, 0, 1]` and camera horizontal look aligns with `+Y_world`.
@@ -278,7 +329,7 @@ def build_room_from_point_map(
     )
 
     is_outdoor = _infer_outdoor_from_pixels(rgb_arr, pts_c, vmask)
-    up_cam = _estimate_up_vector_cam(pts_c, norms_c, vmask)
+    up_cam, gravity_support, low_conf_gravity = _estimate_gravity(pts_c, norms_c, vmask)
     r_c2w, pitch_deg, roll_deg = _build_cam_to_world_rotation(up_cam)
 
     # Rotate points & normals into gravity-aligned camera-centered world coordinates (camera currently at (0,0,0))
@@ -442,6 +493,8 @@ def build_room_from_point_map(
         normals_world=norms_w,
         valid_mask=vmask,
         outdoor_facades=outdoor_facades,
+        gravity_support=gravity_support,
+        low_confidence_gravity=low_conf_gravity,
     )
 
 
