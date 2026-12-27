@@ -95,8 +95,28 @@ $MAIN_PY -u /workspace/img2cad-rl/benchmarks/s1_cloud_runners.py \
     --stage moge --pilot-dir "$PILOT_DIR" --work-dir "$WORK_DIR" --seeds "$SEEDS"
 sync_progress_s3 "moge"
 
-echo "=== [3/6] Running Stage: hy3d_orient (Hunyuan3D-2 shape-only + Orient-Anything) ==="
-$MAIN_PY -u /workspace/img2cad-rl/benchmarks/s1_cloud_runners.py \
+# ---------------------------------------------------------------------------
+# Isolated `transformers==4.49.0` Env for Hunyuan3D-2, Orient-Anything, & MIDI-3D
+# (avoids `transformers 5.x` DINOv2 q_proj/mlp key rename breaking HY3D & Orient-Anything)
+# ---------------------------------------------------------------------------
+echo "=== [3/6] Setting up transformers-4.49 venv for HY3D, Orient-Anything, & MIDI-3D ==="
+MIDI_VENV="/workspace/venvs/midi"
+if [ ! -x "$MIDI_VENV/bin/python" ]; then
+    uv venv "$MIDI_VENV" --python 3.10
+    uv pip install --python "$MIDI_VENV/bin/python" \
+        "torch==2.5.1+cu121" "torchvision==0.20.1+cu121" \
+        --extra-index-url https://download.pytorch.org/whl/cu121
+    uv pip install --python "$MIDI_VENV/bin/python" \
+        torch-cluster -f https://data.pyg.org/whl/torch-2.5.1+cu121.html
+    uv pip install --python "$MIDI_VENV/bin/python" \
+        "brotli>=1.2.0" diffusers "transformers==4.49.0" "pydantic==2.10.6" einops "huggingface_hub<1.0" \
+        opencv-python-headless trimesh omegaconf scikit-image numpy peft pytorch-lightning gradio \
+        scipy timm accelerate pygltflib pymeshlab rembg h5py
+    uv pip install --python "$MIDI_VENV/bin/python" -e /workspace/Hunyuan3D-2 --no-deps
+fi
+
+echo "=== [3a/6] Running Stage: hy3d_orient (Hunyuan3D-2 shape-only + Orient-Anything) ==="
+"$MIDI_VENV/bin/python" -u /workspace/img2cad-rl/benchmarks/s1_cloud_runners.py \
     --stage hy3d_orient --pilot-dir "$PILOT_DIR" --work-dir "$WORK_DIR" --seeds "$SEEDS" \
     --oa-repo-dir /workspace/Orient-Anything
 sync_progress_s3 "hy3d_orient"
@@ -113,21 +133,9 @@ $MAIN_PY -u /workspace/img2cad-rl/benchmarks/s1_cloud_runners.py \
 sync_progress_s3 "system_a"
 
 # ---------------------------------------------------------------------------
-# Stage 5: Isolated MIDI-3D Env (`VAST-AI/MIDI-3D`)
+# Stage 5: Run MIDI-3D (`VAST-AI/MIDI-3D`) in $MIDI_VENV
 # ---------------------------------------------------------------------------
-echo "=== [5/6] Setting up isolated MIDI-3D venv & running System B ==="
-MIDI_VENV="/workspace/venvs/midi"
-if [ ! -x "$MIDI_VENV/bin/python" ]; then
-    uv venv "$MIDI_VENV" --python 3.10
-    uv pip install --python "$MIDI_VENV/bin/python" \
-        "torch==2.5.1+cu121" "torchvision==0.20.1+cu121" \
-        --extra-index-url https://download.pytorch.org/whl/cu121
-    uv pip install --python "$MIDI_VENV/bin/python" \
-        torch-cluster -f https://data.pyg.org/whl/torch-2.5.1+cu121.html
-    uv pip install --python "$MIDI_VENV/bin/python" \
-        diffusers "transformers==4.49.0" "pydantic==2.10.6" einops "huggingface_hub<1.0" \
-        opencv-python-headless trimesh omegaconf scikit-image numpy peft pytorch-lightning gradio
-fi
+echo "=== [5/6] Running System B (MIDI-3D) ==="
 if [ ! -d /workspace/MIDI-3D ]; then
     git clone --depth 1 https://github.com/VAST-AI-Research/MIDI-3D.git /workspace/MIDI-3D
 fi
