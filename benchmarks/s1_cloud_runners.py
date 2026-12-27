@@ -80,7 +80,12 @@ def fit_gravity_aligned_obb_from_mesh(
     if len(verts) < 4:
         return OrientedBox3D(center=(0.0, 0.0, 0.25), extents=(0.4, 0.4, 0.5), yaw_deg=0.0, label=label)
 
-    z_min, z_max = float(np.percentile(verts[:, 2], 0.5)), float(np.percentile(verts[:, 2], 99.5))
+    if extract_semantic_front:
+        # 3D-FRONT scoring: full height, like the true boxes. A vertex percentile depends on how densely each part is
+        # meshed and cuts off thin headboards, so even a perfect mesh would lose box IoU.
+        z_min, z_max = float(verts[:, 2].min()), float(verts[:, 2].max())
+    else:
+        z_min, z_max = float(np.percentile(verts[:, 2], 0.5)), float(np.percentile(verts[:, 2], 99.5))
     hz = max(0.05, z_max - z_min)
     cz = 0.5 * (z_min + z_max)
 

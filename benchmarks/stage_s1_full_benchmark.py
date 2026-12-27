@@ -38,6 +38,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from PIL import Image
+from scipy.ndimage import binary_closing
 from scipy.spatial import ConvexHull
 import trimesh
 
@@ -98,6 +99,45 @@ class _ResumingStream(io.RawIOBase):
 PILOT_IDS_PATH = REPO_ROOT / "outputs" / "s0_audit" / "s1_pilot_scene_ids.json"
 
 
+def camera_for_photo(meta: dict[str, Any], view_id: str) -> list[list[float]]:
+    """Camera-to-world matrix of `rerender_<view_id>` / `semantic_<view_id>`.
+
+    Photo numbers are positions in `locations`. The numbers in the frames' own file names follow a different order.
+    """
+    return next(loc["transform_matrix"] for loc in meta["locations"] if loc["index"] == view_id)
+
+
+def mask_coverage(mesh: trimesh.Trimesh, mask: np.ndarray, cam_to_world_gl: np.ndarray, proj_gl: np.ndarray) -> float:
+    """Share of the mask covered by the mesh when projected into the photo; low if camera, mesh and mask disagree."""
+    h, w = mask.shape
+    pts = np.asarray(trimesh.sample.sample_surface(mesh, 20000, seed=0)[0], dtype=np.float64)
+    clip = np.c_[pts, np.ones(len(pts))] @ (np.asarray(proj_gl) @ np.linalg.inv(cam_to_world_gl)).T
+    clip = clip[clip[:, 3] > 1e-6]
+    x = np.floor((clip[:, 0] / clip[:, 3] + 1) / 2 * w).astype(int)
+    y = np.floor((1 - clip[:, 1] / clip[:, 3]) / 2 * h).astype(int)
+    ok = (x >= 0) & (x < w) & (y >= 0) & (y < h)
+    hit = np.zeros((h, w), dtype=bool)
+    hit[y[ok], x[ok]] = True
+    return float((binary_closing(hit, iterations=4) & mask).sum() / max(mask.sum(), 1))
+
+
+TYPICAL_HEIGHT_M = {"chair": 0.88, "sofa": 0.85, "bed": 1.0, "table": 0.75}
+
+
+def room_height_units(objects: list[tuple[str, float, float]], ceiling: float | None, wall_top: float | None) -> float:
+    """Height in dataset units that corresponds to a 2.70 m ceiling. `objects` holds `(category, z_min, z_max)`.
+
+    Furniture tops say nothing about the ceiling, so without a ceiling, a lamp or walls the furniture sets the scale.
+    """
+    floor, top = min(o[1] for o in objects), max(o[2] for o in objects)
+    if ceiling is not None or any("lighting" in o[0].lower() for o in objects):
+        return max(max(top, ceiling if ceiling is not None else top) - floor, 0.8)
+    if wall_top is not None:
+        return max(wall_top - floor, 0.8)
+    ratios = [TYPICAL_HEIGHT_M[c] / (z1 - z0) for o, z0, z1 in objects for c in TYPICAL_HEIGHT_M if o.lower().startswith(c)]
+    return 2.70 / float(np.median(ratios)) if ratios else max(top - floor, 0.8)
+
+
 def extract_obb_and_semantic_front_from_mesh(
     mesh_zup: trimesh.Trimesh,
     raw_category: str,
@@ -126,7 +166,8 @@ def extract_obb_and_semantic_front_from_mesh(
     else:
         label = raw_category.split("_")[0].lower() or "object"
 
-    z_min, z_max = float(np.percentile(verts[:, 2], 0.5)), float(np.percentile(verts[:, 2], 99.5))
+    # Full height: these meshes are clean, and a percentile of vertices cuts off headboards made of few vertices
+    z_min, z_max = float(verts[:, 2].min()), float(verts[:, 2].max())
     hz = max(0.05, z_max - z_min)
     cz = 0.5 * (z_min + z_max)
 
@@ -530,20 +571,14 @@ def stage_30_3dfront_scenes(out_dir: Path, target_scenes: int = 30, max_objects:
         if len(flist) < 3:
             return
         meta = json.loads(files_buf["meta.json"].decode("utf-8"))
-        # Map render_XXXX.webp -> camera transform_matrix
-        cam_by_idx: dict[str, list[list[float]]] = {}
-        for loc in meta.get("locations", []):
-            for fr in loc.get("frames", []):
-                if fr.get("type") == "render" and fr.get("name", "").startswith("render_"):
-                    v_id = fr["name"].split("_")[1].split(".")[0]
-                    cam_by_idx[v_id] = loc["transform_matrix"]
+        cameras = {loc["index"] for loc in meta["locations"]}
 
         # Pick view with most well-framed non-ceiling-lamp furniture objects (>=3 objects with >=1600 px)
         best_v: tuple[int, int, str, list[int]] | None = None
         for v_id in ("0000", "0001", "0002", "0003", "0004", "0005"):
             rr_name = f"rerender_{v_id}.webp"
             sm_name = f"semantic_{v_id}.png"
-            if rr_name not in files_buf or sm_name not in files_buf or v_id not in cam_by_idx:
+            if rr_name not in files_buf or sm_name not in files_buf or v_id not in cameras:
                 continue
             sem = np.asarray(Image.open(io.BytesIO(files_buf[sm_name])))
             if sem.ndim == 3:
@@ -576,7 +611,6 @@ def stage_30_3dfront_scenes(out_dir: Path, target_scenes: int = 30, max_objects:
                 "good_k": json.dumps(good_k).encode("utf-8"),
                 "rerender": files_buf[f"rerender_{v_id}.webp"],
                 "semantic": files_buf[f"semantic_{v_id}.png"],
-                "c2w": json.dumps(cam_by_idx[v_id]).encode("utf-8"),
             }
             selected_order.append(rm_key)
             print(f"  [Render buffered {len(selected_order):2d}/{want_candidates}] {rm_key} (view={v_id}, visible_objs={len(good_k)})")
@@ -657,6 +691,7 @@ def stage_30_3dfront_scenes(out_dir: Path, target_scenes: int = 30, max_objects:
         dtype=np.float64,
     )
     staged_3df: list[dict[str, Any]] = []
+    coverages: list[float] = []
     spotcheck_items: list[dict[str, Any]] = []
 
     for rm_key in selected_order:
@@ -675,8 +710,7 @@ def stage_30_3dfront_scenes(out_dir: Path, target_scenes: int = 30, max_objects:
         good_k = good_k[:max_objects]
 
         # Load all room object meshes in Z-up space to establish floor Z_min and ceiling Z_max -> metric scale
-        all_z_mins: list[float] = []
-        all_z_maxs: list[float] = []
+        heights: list[tuple[str, float, float]] = []
         raw_meshes_zup: dict[int, trimesh.Trimesh] = {}
         for k in range(1, len(flist) + 1):
             gname = f"{flist[k - 1]}.glb"
@@ -688,27 +722,23 @@ def stage_30_3dfront_scenes(out_dir: Path, target_scenes: int = 30, max_objects:
             v = np.asarray(m_tm.vertices, dtype=np.float64)
             if len(v) < 4:
                 continue
-            all_z_mins.append(float(v[:, 2].min()))
-            all_z_maxs.append(float(v[:, 2].max()))
+            heights.append((flist[k - 1], float(v[:, 2].min()), float(v[:, 2].max())))
             if k in good_k:
                 raw_meshes_zup[k] = m_tm
 
         if len(raw_meshes_zup) < 3:
             continue
 
-        z_floor_norm = min(all_z_mins)
-        z_ceil_norm = max(all_z_maxs)
-        if "ceil.glb" in gbuf:
-            sc_c = trimesh.load(io.BytesIO(gbuf["ceil.glb"]), file_type="glb", force="scene")
-            mc = sc_c.to_geometry() if hasattr(sc_c, "to_geometry") else sc_c.dump(concatenate=True)
-            mc.apply_transform(rot_x90)
-            vc = np.asarray(mc.vertices, dtype=np.float64)
-            if len(vc) > 0:
-                z_ceil_norm = max(z_ceil_norm, float(np.percentile(vc[:, 2], 10)))
+        z_floor_norm = min(h[1] for h in heights)
+
+        def _structure_z(name: str, pct: float) -> float | None:
+            if name not in gbuf:
+                return None
+            v_up = np.asarray(trimesh.load(io.BytesIO(gbuf[name]), file_type="glb", force="mesh").vertices)[:, 1]
+            return float(np.percentile(v_up, pct)) if len(v_up) else None
 
         # Scale normalized [-1, 1]^3 room to physical 2.70 m residential ceiling height with floor at Z = 0.0 m
-        span_z = max(z_ceil_norm - z_floor_norm, 0.8)
-        meters_per_norm = 2.70 / span_z
+        meters_per_norm = 2.70 / room_height_units(heights, _structure_z("ceil.glb", 10), _structure_z("wall.glb", 100))
 
         rgb_pil = Image.open(io.BytesIO(rbuf["rerender"])).convert("RGB")
         rgb_np = np.asarray(rgb_pil, dtype=np.uint8)
@@ -758,7 +788,7 @@ def stage_30_3dfront_scenes(out_dir: Path, target_scenes: int = 30, max_objects:
             gt_glb_p = sdir / "gt_glbs" / f"{nm}.ply"
             m_zup.export(str(gt_glb_p))
 
-            if obb_info["front_axis_verified"] and len(spotcheck_items) < 24:
+            if obb_info["front_axis_verified"] and len(spotcheck_items) < 60:
                 spotcheck_items.append(
                     {
                         "room": rm_key.split("/")[-1],
@@ -800,8 +830,7 @@ def stage_30_3dfront_scenes(out_dir: Path, target_scenes: int = 30, max_objects:
         np.save(pts_p, full_pts.astype(np.float32))
 
         meta = json.loads(rbuf["meta.json"].decode("utf-8"))
-        c2w = np.asarray(json.loads(rbuf["c2w"].decode("utf-8")), dtype=np.float64)
-        c2w[:3, 2] += 0.0  # preserve orientation
+        c2w = np.asarray(camera_for_photo(meta, rbuf["v_id"].decode("utf-8")), dtype=np.float64)
         c2w[2, 3] -= z_floor_norm
         c2w[:3, 3] *= meters_per_norm
         fov_x = float(meta.get("camera_angle_x", 0.691111))
@@ -812,6 +841,14 @@ def stage_30_3dfront_scenes(out_dir: Path, target_scenes: int = 30, max_objects:
             [0.0, 0.0, -1.002, -0.2002],
             [0.0, 0.0, -1.0, 0.0],
         ]
+
+        for gb in gt_boxes_meta:
+            mask = np.asarray(Image.open(out_dir / gb["mask_rel"])) > 127
+            gb["mask_coverage"] = round(mask_coverage(trimesh.load(out_dir / gb["gt_mesh_rel"], force="mesh"), mask, c2w, np.asarray(proj_gl)), 3)
+        room_cov = float(np.median([gb["mask_coverage"] for gb in gt_boxes_meta]))
+        coverages.append(room_cov)
+        if room_cov < 0.7:
+            raise RuntimeError(f"{rm_key}: true meshes cover only {room_cov:.2f} of their masks; camera, meshes and masks disagree")
 
         entry_3df = {
             "scene_id": safe_slug,
@@ -837,6 +874,8 @@ def stage_30_3dfront_scenes(out_dir: Path, target_scenes: int = 30, max_objects:
     if len(staged_3df) < target_scenes:
         raise RuntimeError(f"Only staged {len(staged_3df)}/{target_scenes} 3D-FRONT test rooms.")
     validate_midi_3dfront_test_ids([s["midi_room_id"] for s in staged_3df], all_rooms)
+
+    print(f"[S1.2 3D-FRONT] True meshes cover their masks: median {np.median(coverages):.2f}, worst room {min(coverages):.2f}")
 
     # Render visual front-axis spot-check sheet (`outputs/s0_audit/3dfront_front_axis_spotcheck.png`)
     if spotcheck_items:
