@@ -302,7 +302,8 @@ def calibrate_glb_yaws_with_blender(
     import numpy as np
     from blender_env.headless_blender import find_blender_binary
 
-    cache_file = glbs_dir / "_yaw_calibration.json"
+    # `_v2`: files from before the quaternion fix stored 0 deg for every asset, so they must not be reused.
+    cache_file = glbs_dir / "_yaw_calibration_v2.json"
     saved_yaws: dict[str, float] = {}
     if cache_file.exists():
         try:
@@ -396,7 +397,7 @@ for idx, job in enumerate(jobs):
         )
         try:
             proc_res = subprocess.run(
-                [blender_bin, "--background", "--factory-startup", "--python", str(b_script)],
+                [blender_bin, "--background", "--factory-startup", "--python-exit-code", "1", "--python", str(b_script)],
                 capture_output=True,
                 text=True,
                 timeout=600.0,
@@ -440,6 +441,10 @@ for idx, job in enumerate(jobs):
                 if score > best_score:
                     best_score = score
                     best_yaw = float(yaw)
+            if best_score == -1e9:
+                # Leave yaw unset and uncached so a failed render is never mistaken for a measured 0 deg.
+                print(f"  [Yaw Align FAIL] {key}: no calibration renders found")
+                continue
             obj["best_yaw_deg"] = best_yaw
             saved_yaws[key] = best_yaw
             print(f"  [Yaw Align] {key:<44} -> best_yaw={int(best_yaw):3d}° (match={best_score:.3f})")

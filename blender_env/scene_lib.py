@@ -898,6 +898,15 @@ def _tint_imported_materials(obj: Any, tint_color: tuple[float, float, float], s
             bc_in.default_value = (*tint_color, 1.0)
 
 
+def _set_yaw_deg(obj: Any, rot_z_deg: float) -> None:
+    """Set world yaw on an imported object.
+
+    The glTF importer leaves objects in `QUATERNION` mode, where Blender silently ignores `rotation_euler`.
+    """
+    obj.rotation_mode = "XYZ"
+    obj.rotation_euler = (0.0, 0.0, math.radians(rot_z_deg))
+
+
 def place_polyhaven_model(
     asset_id: str,
     name: Optional[str] = None,
@@ -951,7 +960,7 @@ def place_polyhaven_model(
 
         scale_f = (target_height / cur_h) if target_height is not None else 1.0
         obj.scale = (scale_f, scale_f, scale_f)
-        obj.rotation_euler = (0.0, 0.0, math.radians(rot_z_deg))
+        _set_yaw_deg(obj, rot_z_deg)
         bpy.context.view_layer.update()
 
         corners = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
@@ -1686,7 +1695,7 @@ def _import_and_ground_glb(
 
     scale_f = (target_height / cur_h) if target_height is not None else 1.0
     obj.scale = (scale_f, scale_f, scale_f)
-    obj.rotation_euler = (0.0, 0.0, math.radians(rot_z_deg))
+    _set_yaw_deg(obj, rot_z_deg)
     bpy.context.view_layer.update()
 
     corners = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
@@ -1814,7 +1823,7 @@ def place_glb(
     cur_h = max(max(c.z for c in corners) - min(c.z for c in corners), 1e-4)
     scale_f = (target_height / cur_h) if target_height is not None else 1.0
     obj.scale = (scale_f, scale_f, scale_f)
-    obj.rotation_euler = (0.0, 0.0, math.radians(rot_z_deg))
+    _set_yaw_deg(obj, rot_z_deg)
     bpy.context.view_layer.update()
 
     corners = [obj.matrix_world @ Vector(c) for c in obj.bound_box]

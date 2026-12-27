@@ -44,7 +44,7 @@
 
 ## 3. Known Defects & Unverified Claims (Must Fix Before Any Large Run)
 
-1. **Yaw calibration has never worked.** Every asset in both the Phase 13 and Phase 14 logs reports `best_yaw=0° (match=-1000000000.000)`, meaning no calibration renders were found. Earlier write-ups described this as solved; it is not. The Blender subprocess in `calibrate_glb_yaws_with_blender` needs debugging (capture its stdout/stderr and confirm renders are written).
+1. **Imported assets never rotated (fixed 2026-12-26).** Every `.glb` and Poly Haven asset in earlier phases rendered at 0°, whatever `rot_z_deg` the model chose, because glTF imports use quaternion mode and ignore `rotation_euler`. RL could not learn yaw for these assets, and all scores above include this bug. Yaw calibration also crashed on import, which is why Phase 12–14 logs show `match=-1000000000.000`; `ca51f38` fixed that after Phase 14 ran. Both are covered by `tests/test_asset_rotation.py`. Cached yaws still need recomputing.
 2. **Physics checks are bypassable by object name.** `is_structural` in `headless_blender.py` (and `structural_tags` in `scene_lib.resolve_collisions`) is decided by name substring. Any object whose name contains `wall`, `art`, `window`, `pane`, etc. skips collision and floating checks — and `art` also matches `cart`, `party`, `artichoke`. A policy under RL can exploit this. **Fix:** set a structural flag from the compiled object `kind` (or a custom property written by `compile_to_python`), never from the name.
 3. **Phase 14 SFT trained on fabricated critique feedback.** The `render_and_critique` tool responses in SFT trajectories were hard-coded (`reward_total: 0.44`, `r_visual: 0.66`, etc.) rather than measured. Future SFT data must use real reward values from actual renders.
 4. **Multi-turn RL is not implemented.** All GRPO so far scores a single completion via TRL `GRPOTrainer`. Multi-turn refinement is only used at eval time. Any plan assuming 3–4 turn RL episodes needs a custom rollout loop first.
@@ -76,7 +76,7 @@ Each gate has a cost estimate, a deliverable, and a go/no-go criterion. Do not p
 
 ### Gate 1 — Fix known defects *(local, ~\$0)*
 - Structural flag from object `kind`, not name (`headless_blender.py`, `scene_lib.resolve_collisions`, object-count logic).
-- Debug and verify yaw calibration (at least some assets must report real `match` scores and non-zero yaws where appropriate).
+- Recompute cached yaws with the fixed calibration and check them on real assets.
 - Regenerate SFT data with real measured critique values.
 - Add an over-placement penalty keyed on asset type (not name), e.g.
   $$g_{\text{count}} = \min\!\left(1, \tfrac{n}{n_{\text{req}}}\right)^{1.5} \cdot \exp\!\left(-0.18 \cdot \max(0,\, n_{\text{furniture}} - n_{\text{req}} - 2)\right)$$
