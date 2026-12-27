@@ -125,8 +125,19 @@ Same `Hypersim` + `3D-FRONT` scenes and same input masks where a system accepts 
 | C1 | `SAM 3D Objects` + contact/extent cleanup |
 | D | `MoGe-2` + `Hunyuan3D-2` + `Orient Anything` + pose solver (5 and 7 DoF) |
 
-1. **Pilot (10 scenes, 3 seeds):** drop anything clearly broken, set the margins†, and replace the timing estimates in Section 5.
-2. **Full run (50 `Hypersim` + 30 `3D-FRONT`):** one seed everywhere, three seeds on a fixed 20-scene subset. Skip textures; no S1 metric uses them. A and D share the same `Hunyuan3D-2` shapes.
+1. **Pilot (10 scenes, 3 seeds) — COMPLETED (2026-12-27, `$3.05` on `RTX 6000 Ada 48GB`):**
+   - **Measured 10-scene `Hypersim` test-split results (`54` objects × `3` seeds = `180` reconstructions, permanently excluded via `outputs/s0_audit/s1_pilot_scene_ids.json`):**
+     - **`C0` (`SAM 3D Objects` raw):** `Box IoU = 0.4938`, `Box F1@0.25 = 0.9167`, `Vis F1@5cm = 0.2821`, `Vis F1@10cm = 0.5635`, `Chamfer = 11.6 cm`, `40.1 s/scene`.
+     - **`D_5dof` (`MoGe-2 + HY3D + OA + 5-DoF solver`):** `Box IoU = 0.2914`, `Box F1@0.25 = 0.5011`, `Vis F1@5cm = 0.1625`, `Vis F1@10cm = 0.3316`, `Chamfer = 25.9 cm`, `unaligned metric err = 8.44%`, `148.9 s/scene`.
+     - **`D_7dof` (`MoGe-2 + HY3D + OA + 7-DoF solver`):** `Box IoU = 0.2877`, `Vis F1@5cm = 0.1633`, `Vis F1@10cm = 0.3206`, `Chamfer = 27.2 cm`, `unaligned metric err = 10.35%`, `157.8 s/scene`.
+     - **`B` (`MIDI-3D`, OOD on `Hypersim`):** `Box IoU = 0.1226`, `Box F1@0.25 = 0.1928`, `Vis F1@5cm = 0.0509`, `Vis F1@10cm = 0.1396`, `Chamfer = 50.9 cm`, `89.6 s/scene`.
+     - **`A` (`Phase 13 7B` LoRA w/ glTF rotation fix + shared `HY3D` shapes):** `Box IoU = 0.0589`, `Box F1@0.25 = 0.0639`, `Vis F1@5cm = 0.0285`, `Vis F1@10cm = 0.0728`, `Chamfer = 81.6 cm`, `unaligned metric err = 64.6%`, `150.2 s/scene` (`13.9 s` VLM).
+   - **Pilot decisions & defect fix before the 80-scene run:**
+     - **Locked margins† (`N=10` paired bootstrap 95% CI half-width + seed std):** `ΔBoxIoU† = 0.127`, `ΔVisF1@5cm† = 0.167` (expected to tighten ~`0.35×` at `N=80`; `3D-FRONT` yaw margin† to be set on `3D-FRONT`).
+     - **Drop `7-DoF` in favor of `5-DoF`:** `D_7dof - D_5dof` is `-0.0037` Box IoU (`95% CI [-0.021, +0.015]`) and `+0.0008` Vis F1@5cm (`95% CI [-0.011, +0.014]`).
+     - **Cap `System A` at the 20-scene subset:** `A` trails `D_5dof` by `-0.2325` Box IoU and `C0` by `-0.4349` Box IoU (`95% CI [-0.500, -0.369]`).
+     - **Fix `C1` metric-scale calibration:** Meta's `SAM 3D Objects` checkpoint uses `ScaleShiftInvariant` `MoGe-1` (`Ruicheng/moge-vitl`) internally (`~1/4.35×` normalized depth), so uncalibrated `floor_z = 0 m` snapping (`+0.45 m` window = `1.96 m` in `SAM 3D` units) dragged elevated wall cabinets/lamps onto a mid-air plane (`Box IoU 0.4938 → 0.3579`). Calibrating `SAM 3D`'s global scene scale to Layer-1 `MoGe-2` metric camera distances (`unaligned metric err 334.9% → 12.7%`) and restricting `C1` to physics-only floor-penetration (`z_min < 0`) + horizontal collision cleanup restores `Box IoU = 0.4540` (`0.4938` pre-clamp).
+2. **Full run (50 `Hypersim` + 30 `3D-FRONT`):** one seed everywhere, three seeds on a fixed 20-scene subset (`System A` on the 20-scene subset only; `System D` with `5-DoF` only). Skip textures; no S1 metric uses them. A and D share the same `Hunyuan3D-2` shapes.
 
 **Primary metrics:** 3D box IoU and scene F-score (visible-surface on `Hypersim`, full on `3D-FRONT`), plus yaw error on `3D-FRONT`. **Mask IoU is diagnostic only:** D optimizes it directly, and a wrong depth/scale pair can still match a silhouette.
 
@@ -162,24 +173,31 @@ Zero-shot plus Best-of-*K* on top of Layers 1–3 first. Train only if `32B` bea
 
 ## 5. Budget
 
-Remaining Vast.ai credit: **$31.37** as of 2026-12-26. Costs assume **~$0.60/hour** for a reliable high-RAM (`≥64 GB` system RAM, required for CPU offloading) RTX 5090 host as measured on 2026-12-26 (`$0.58–$0.64/hr`); **check live prices before each phase.** Per-item timings other than GRPO are assumptions to replace with pilot measurements.
+Remaining Vast.ai credit: **$28.32** as of 2026-12-27 (after the **$3.05** S1.1 10-scene × 3-seed pilot on an `RTX 6000 Ada 48GB` at `$0.54–$0.64/hr`). Note on GPU selection: `SAM 3D Objects` pins `torch==2.5.1+cu121`, `kaolin==0.17.0`, and `spconv-cu121==2.3.8` (`sm_80`/`sm_86`/`sm_89`, incompatible with Blackwell `sm_120` on RTX 5090), and peaks at `24.4 GB` VRAM without texture baking — making **`RTX 6000 Ada 48GB` / `A40 48GB` / `RTX A6000 48GB` (`~$0.54–$0.65/hr`)** the preferred S1 host; **check live prices before each phase.**
 
-| Phase | Basis | GPU-hours | Est. cost (`~$0.60/hr`) |
+| Phase | Basis | GPU-hours | Est. cost (`~$0.58–$0.64/hr`) |
 | :--- | :--- | :---: | :---: |
-| S0 | Local audit, yaw fix, name-exploit fix, harness | 0 | $0 |
-| S1 | Setup + pilot + 80 scenes × 5 systems (basis below) | ~14–20 | ~$8.5–12 |
+| S0 | Local audit, yaw fix, name-exploit fix, harness *(completed)* | 0 | $0 |
+| S1.1 Pilot | Setup + 10 `Hypersim` scenes × 3 seeds × 6 variants *(completed)* | 4.9 | **$3.05** *(spent)* |
+| S1.2 Full | 80 scenes (`120` runs for B/C/D_5dof, `60` runs for A, measured timings below) | ~9.0 | ~$5.2–5.8 |
 | S2 | Ablations + partial occluded regeneration | ~3–4 | ~$2–2.5 |
 | S3a | 50 scenes × 3 seeds × `K=4` × 3 turns = 1,800 renders | ~7–8 | ~$4–5 |
-| S3b | SFT ~1 h + 2-turn GRPO ~5 h + held-out eval ~6–8 h | ~12–14 | ~$7–8.5 |
-| *(Contingency)* | Only if C1 wins S1 *and* the S3b transfer check fails | *(~5)* | *(~$3)* |
-| **Total S1–S3b** | | **~36–46** *(+5 if re-cached)* | **~$22–28** *(~$25–31 w/ re-cache)* |
-| S4 gate | 48 GB GPU (`32B` zero-shot + Best-of-*K*) | ~4 | ~$3 *(only if credit remains)* |
+| S3b | SFT ~1 h + 2-turn GRPO ~5 h + held-out eval ~5–6 h | ~11–12 | ~$6.5–7.5 |
+| *(Contingency)* | Only if C1 wins S1 *and* the S3b transfer check fails (`SAM 3D` @ `7.4 s/obj`) | *(~3.1)* | *(~$1.9)* |
+| **Total S1–S3b** | *(including $3.05 spent on S1.1)* | **~35–38** *(+3.1 if re-cached)* | **~$20.8–23.9** *(~$22.7–25.8 w/ re-cache)* |
+| S4 gate | 48 GB GPU (`32B` zero-shot + Best-of-*K*) | ~4 | ~$2.5 *(within remaining credit)* |
 | S4 training | See `NEXT_GEN_32B_ARCHITECTURE.md` §7 | — | **Not funded in current credit** |
 
-- **S1 basis:** `Hunyuan3D-2` at ~40 s per textured asset × ~4 assets × 80 scenes is ~3.6 h per seed (an upper bound, since S1 skips textures); Phase 13 is ~4 min per scene; `MIDI` is ~40 s per scene. `SAM 3D Objects` timing is unknown until the pilot.
-- **This is tight:** ~$3–9 is left without a re-cache, and almost nothing with one. To save money, stop System A after the 20-scene subset if it is clearly behind. Re-check the budget after the pilot and before S3b.
-- `SAM 3D Objects` lists 32 GB VRAM as its *minimum*, right at an RTX 5090 (`32.6 GB`). If System C hits VRAM limits during the 10-scene pilot, run System C on a 48 GB GPU (`~$0.55–$0.75/hr`).
-- Main uncosted item: engineering time, primarily the S0 3D/relighting harness and the S3b two-turn rollout loop.
+- **Measured S1 per-scene timings (`RTX 6000 Ada 48GB`, `5.4` objects/scene average in pilot):**
+  - `MoGe-2` (`moge-2-vitl-normal`): **`0.18 s/scene`** (after 24 s cold load).
+  - `Orient-Anything` (`croplargeEX2`): **`0.09 s/scene`**.
+  - `Hunyuan3D-2` shape-only (`30` steps, shared by A & D): **`25.2 s/object`** (`136.3 s/scene` at 5.4 objs; `~113 s/scene` at ~4.5 objs → `~3.8 h` for 120 scene-runs).
+  - `System D_5dof` pose solver: **`~3.7 s/scene`** incremental (`148.9 s/scene` total w/ shared `HY3D`).
+  - `System A` (`Phase 13 7B` Unsloth 4-bit): **`13.9 s/scene`** incremental VLM (`~0.25 h` on the 20-scene × 3-seed subset).
+  - `System B` (`MIDI-3D`, `35` steps): **`16.6 s/object`** (`89.6 s/scene` at 5.4 objs → `~2.5 h` for 120 scene-runs).
+  - `Systems C0 & C1` (`SAM 3D Objects`, shape + vertex color, `24.4 GB` peak VRAM): **`7.4 s/object`** (`40.1 s/scene` at 5.4 objs → `~1.15 h` for 120 scene-runs; also cuts a potential 600-photo S3b re-cache from `~5 h` down to `~3.1 h` / `~$1.90`!).
+- **Budget headroom improved after pilot:** Because `SAM 3D Objects` runs in `7.4 s/object` (`3.4×` faster than `Hunyuan3D-2`) and `System A` + `D_7dof` are pruned early, **$28.32** remaining credit comfortably covers S1.2 (`~$5.5`), S2 (`~$2.3`), S3a (`~$4.5`), S3b (`~$7.0`), **and** the `$1.9` S3b `SAM 3D` re-cache contingency if needed (`~$6–9` buffer remaining).
+- Main uncosted item: engineering time, primarily the S3b two-turn rollout loop and `3D-FRONT` / CC0 `.blend` staging.
 
 ---
 

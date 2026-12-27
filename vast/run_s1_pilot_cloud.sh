@@ -19,7 +19,9 @@ if [ ! -d /workspace/img2cad-rl ]; then
     git clone https://github.com/miroslavln/img2cad-rl.git /workspace/img2cad-rl
 fi
 cd /workspace/img2cad-rl
-git fetch origin main && git reset --hard origin/main
+if [ "${SKIP_GIT_RESET:-0}" != "1" ]; then
+    git fetch origin main && git reset --hard origin/main
+fi
 
 MAIN_PY=$( [ -x /venv/main/bin/python ] && echo /venv/main/bin/python || which python3 )
 echo "[S1 Cloud] Using MAIN_PY=${MAIN_PY}"
@@ -51,7 +53,7 @@ PILOT_DIR="/workspace/s1_hypersim_pilot"
 WORK_DIR="/workspace/s1_work"
 SEEDS="${S1_SEEDS:-0,1,2}"
 
-# Helper to checkpoint intermediate results to S3 after every completed stage
+# Helper to checkpoint lightweight JSON metadata/reports to S3 in <1s after every stage
 sync_progress_s3() {
     local stage_tag="$1"
     $MAIN_PY - << PYEOF || true
@@ -60,16 +62,22 @@ from pathlib import Path
 s3 = boto3.client("s3")
 bucket = os.environ["IMG2CAD_S3_BUCKET"]
 work = Path("${WORK_DIR}")
-tar_p = Path("/tmp/s1_progress.tar.gz")
-with tarfile.open(tar_p, "w:gz") as tf:
-    for sub in ("moge_cache", "orient_anything", "predictions", "s1_pilot_cloud_report.json"):
-        p = work / sub
-        if p.exists():
-            tf.add(p, arcname=sub)
-s3.upload_file(str(tar_p), bucket, "s1_pilot/results/s1_progress_latest.tar.gz")
+tar_p = Path("/tmp/s1_progress_meta.tar.gz")
+with tarfile.open(tar_p, "w:gz", compresslevel=1) as tf:
+    for pattern in (
+        "moge_cache/*.json",
+        "hy3d_shapes/hy3d_timings.json",
+        "orient_anything/*.json",
+        "predictions/*/*/*.json",
+        "s1_pilot_cloud_report.json",
+    ):
+        for p in sorted(work.glob(pattern)):
+            if p.is_file():
+                tf.add(p, arcname=str(p.relative_to(work)))
+s3.upload_file(str(tar_p), bucket, "s1_pilot/results/s1_progress_meta_latest.tar.gz")
 if (work / "s1_pilot_cloud_report.json").exists():
     s3.upload_file(str(work / "s1_pilot_cloud_report.json"), bucket, "s1_pilot/results/s1_pilot_cloud_report.json")
-print(f"[S3 Checkpoint] Synced after ${stage_tag}")
+print(f"[S3 Checkpoint] Synced metadata after ${stage_tag}")
 PYEOF
 }
 
@@ -111,7 +119,7 @@ if [ ! -x "$MIDI_VENV/bin/python" ]; then
     uv pip install --python "$MIDI_VENV/bin/python" \
         "brotli>=1.2.0" diffusers "transformers==4.49.0" "pydantic==2.10.6" einops "huggingface_hub<1.0" \
         opencv-python-headless trimesh omegaconf scikit-image numpy peft pytorch-lightning gradio \
-        scipy timm accelerate pygltflib pymeshlab rembg h5py
+        scipy timm accelerate pygltflib pymeshlab rembg onnxruntime matplotlib h5py
     uv pip install --python "$MIDI_VENV/bin/python" -e /workspace/Hunyuan3D-2 --no-deps
 fi
 
@@ -154,23 +162,34 @@ if [ ! -d /workspace/sam-3d-objects ]; then
 fi
 if [ ! -x "$SAM3D_VENV/bin/python" ]; then
     uv venv "$SAM3D_VENV" --python 3.11
-    export PIP_EXTRA_INDEX_URL="https://pypi.ngc.nvidia.com https://download.pytorch.org/whl/cu121"
-    export PIP_FIND_LINKS="https://nvidia-kaolin.s3.us-east-2.amazonaws.com/torch-2.5.1_cu121.html https://data.pyg.org/whl/torch-2.5.1+cu121.html"
     uv pip install --python "$SAM3D_VENV/bin/python" \
+        --index-strategy unsafe-best-match \
+        --extra-index-url https://download.pytorch.org/whl/cu121 \
+        --find-links https://nvidia-kaolin.s3.us-east-2.amazonaws.com/torch-2.5.1_cu121.html \
+        --find-links https://data.pyg.org/whl/torch-2.5.1+cu121.html \
+        "setuptools==75.8.2" wheel ninja packaging \
         "torch==2.5.1+cu121" "torchvision==0.20.1+cu121" "torchaudio==2.5.1+cu121" \
+        "https://github.com/Dao-AILab/flash-attention/releases/download/v2.8.3/flash_attn-2.8.3%2Bcu12torch2.5cxx11abiFALSE-cp311-cp311-linux_x86_64.whl" \
         "xformers==0.0.28.post3" "spconv-cu121==2.3.8" "kaolin==0.17.0" \
-        "huggingface_hub[cli]<1.0" hydra-core omegaconf loguru einops-exts roma timm \
+        "huggingface_hub[cli]<1.0" "hydra-core==1.3.2" hydra-submitit-launcher omegaconf loguru einops-exts roma timm \
         open3d opencv-python-headless trimesh scipy h5py fvcore iopath \
-        seaborn matplotlib gradio utils3d lightning optree easydict plyfile pymeshfix xatlas
-    # Prebuilt PyTorch3D + gsplat + MoGe for torch 2.5.1+cu121
+        seaborn matplotlib gradio "lightning==2.3.3" optree easydict plyfile pymeshfix xatlas pyvista \
+        rootutils orjson simplejson point-cloud-utils pyrender scikit-image ftfy pycocotools Rtree OpenEXR peft av \
+        astor async-timeout colorama crcmod deprecation fasteners fqdn gdown httplib2 igraph imath isoduration \
+        jsonlines jsonpickle jsonpointer librosa objsize optimum panda3d-gltf pydot pymongo PySocks python-pycg \
+        randomname smplx tensorboard tomli uri-template webcolors webdataset
+    # Build/install PyTorch3D + gsplat + nvdiffrast + MoGe + EasternJournalist/utils3d for torch 2.5.1+cu121
+    CUDA_HOME="${CUDA_HOME:-/usr/local/cuda}" FORCE_CUDA=1 TORCH_CUDA_ARCH_LIST="${TORCH_CUDA_ARCH_LIST:-8.6;8.9}" MAX_JOBS=8 \
     uv pip install --python "$SAM3D_VENV/bin/python" --no-build-isolation \
         "git+https://github.com/facebookresearch/pytorch3d.git@75ebeeaea0908c5527e7b1e305fbc7681382db47" \
-        "git+https://github.com/nerfstudio-project/gsplat.git@2323de5905d5e90e035f792fe65bad0fedd413e7"
+        "git+https://github.com/nerfstudio-project/gsplat.git@2323de5905d5e90e035f792fe65bad0fedd413e7" \
+        "git+https://github.com/NVlabs/nvdiffrast.git"
     uv pip install --python "$SAM3D_VENV/bin/python" --no-deps \
+        "git+https://github.com/EasternJournalist/utils3d.git@9a4eb15e4021b67b12c460c7057d642626897ec8" \
         "git+https://github.com/microsoft/MoGe.git@a8c37341bc0325ca99b9d57981cc3bb2bd3e255b" \
         -e /workspace/sam-3d-objects
-    if [ -x /workspace/sam-3d-objects/patching/hydra ]; then
-        (cd /workspace/sam-3d-objects && PATH="$SAM3D_VENV/bin:$PATH" ./patching/hydra) || true
+    if [ -f /workspace/sam-3d-objects/patching/hydra ]; then
+        (cd /workspace/sam-3d-objects && "$SAM3D_VENV/bin/python" ./patching/hydra) || true
     fi
 fi
 

@@ -412,6 +412,7 @@ def cleanup_contact_and_extents(
     separation_margin_m: float = 0.025,
     max_iters: int = 25,
     observed_point_extents: Optional[Sequence[Optional[tuple[float, float, float]]]] = None,
+    max_floating_drop_m: float = 0.45,
 ) -> list[OrientedBox3D]:
     """System **C1** (`SAM 3D Objects` + contact/extent cleanup):
     1. Optional mild extent clamping against extreme hallucinated depth spikes (`> 1.65x` observed 3D spread).
@@ -488,7 +489,7 @@ def cleanup_contact_and_extents(
                 symmetry=bi.symmetry,
                 front_axis_verified=bi.front_axis_verified,
             )
-        elif z_min < floor_z + 0.45:
+        elif max_floating_drop_m > 0.0 and z_min < floor_z + max_floating_drop_m:
             # Floating low prop with no parent -> ground onto floor
             cleaned[i] = OrientedBox3D(
                 center=(bi.center[0], bi.center[1], floor_z + 0.5 * bi.extents[2]),

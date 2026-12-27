@@ -653,10 +653,84 @@ def sample_visible_surface_from_trimesh(
     y1s = np.clip(np.ceil(py.max(axis=1)).astype(np.int64) + 1, 0, height)
 
     eps = 1e-9
-    for fi in range(len(tris_c)):
+    valid_box = (x1s > x0s) & (y1s > y0s)
+    small_mask = valid_box & ((x1s - x0s) <= 4) & ((y1s - y0s) <= 4)
+    large_indices = np.flatnonzero(valid_box & ~small_mask)
+
+    # 1. C-vectorized exact Möller-Trumbore pass for <=4x4 pixel micro-triangles (99.9% of dense meshes)
+    if np.any(small_mask):
+        s_tris = tris_c[small_mask]
+        sx0, sx1 = x0s[small_mask], x1s[small_mask]
+        sy0, sy1 = y0s[small_mask], y1s[small_mask]
+        sv0 = s_tris[:, 0]
+        se1 = s_tris[:, 1] - sv0
+        se2 = s_tris[:, 2] - sv0
+        sq_all = np.cross(-sv0, se1)
+        st_num_all = np.sum(se2 * sq_all, axis=1)
+
+        for dy in range(4):
+            iy_all = sy0 + dy
+            row_ok = iy_all < sy1
+            if not np.any(row_ok):
+                continue
+            for dx in range(4):
+                ix_all = sx0 + dx
+                act = np.flatnonzero(row_ok & (ix_all < sx1))
+                if len(act) == 0:
+                    continue
+                iy = iy_all[act]
+                ix = ix_all[act]
+                d_ray = dirs_c[iy, ix]  # (M, 3)
+                e1 = se1[act]
+                e2 = se2[act]
+                v0 = sv0[act]
+                h_vec = np.cross(d_ray, e2)
+                a_det = np.sum(h_vec * e1, axis=1)
+                ok = np.abs(a_det) > eps
+                if not np.any(ok):
+                    continue
+                sub = np.flatnonzero(ok)
+                f_inv = 1.0 / a_det[sub]
+                u_bary = -f_inv * np.sum(v0[sub] * h_vec[sub], axis=1)
+                ok2 = (u_bary >= -1e-6) & (u_bary <= 1.0 + 1e-6)
+                if not np.any(ok2):
+                    continue
+                sub2 = sub[ok2]
+                f_inv2 = f_inv[ok2]
+                u_bary2 = u_bary[ok2]
+                q_sub = sq_all[act[sub2]]
+                v_bary = f_inv2 * np.sum(d_ray[sub2] * q_sub, axis=1)
+                ok3 = (v_bary >= -1e-6) & (u_bary2 + v_bary <= 1.0 + 1e-6)
+                if not np.any(ok3):
+                    continue
+                sub3 = sub2[ok3]
+                t_ray = f_inv2[ok3] * st_num_all[act[sub3]]
+                ok4 = t_ray > 0.05
+                if not np.any(ok4):
+                    continue
+                fin = sub3[ok4]
+                t_hit = t_ray[ok4]
+                iy_h = iy[fin]
+                ix_h = ix[fin]
+                # Sort ascending by t_hit so the first occurrence of each pixel is its minimum-depth hit
+                order = np.argsort(t_hit)
+                iy_s = iy_h[order]
+                ix_s = ix_h[order]
+                t_s = t_hit[order]
+                lin = iy_s * width + ix_s
+                _, first_idx = np.unique(lin, return_index=True)
+                iy_u = iy_s[first_idx]
+                ix_u = ix_s[first_idx]
+                t_u = t_s[first_idx]
+                closer = t_u < t_buf[iy_u, ix_u]
+                if np.any(closer):
+                    iy_c, ix_c, t_c = iy_u[closer], ix_u[closer], t_u[closer]
+                    t_buf[iy_c, ix_c] = t_c
+                    hit_c[iy_c, ix_c] = dirs_c[iy_c, ix_c] * t_c[:, None]
+
+    # 2. Per-triangle tile pass for large (>4px) triangles
+    for fi in large_indices:
         ix0, ix1, iy0, iy1 = int(x0s[fi]), int(x1s[fi]), int(y0s[fi]), int(y1s[fi])
-        if ix1 <= ix0 or iy1 <= iy0:
-            continue
         v0, v1, v2 = tris_c[fi, 0], tris_c[fi, 1], tris_c[fi, 2]
         e1 = v1 - v0
         e2 = v2 - v0

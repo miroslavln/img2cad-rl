@@ -9,6 +9,7 @@ outputs/s0_audit/*
 !outputs/s0_audit/s3_real_yaw_spotcheck.json
 !outputs/s0_audit/reward_ceiling.json
 !outputs/s0_audit/s1_pilot_scene_ids.json
+!outputs/s0_audit/s1_pilot_summary.json
 *.egg-info/
 .DS_Store
 unsloth_compiled_cache/

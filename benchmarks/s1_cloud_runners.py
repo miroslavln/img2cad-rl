@@ -283,15 +283,20 @@ def run_stage_hy3d_and_orient(
         print(f"[Stage OA] Warning: Orient-Anything repo not found at {oa_dir}; skipping OA priors.")
         return
 
-    sys.path.insert(0, str(oa_dir))
-    from huggingface_hub import hf_hub_download
-    from transformers import AutoImageProcessor
-    from vision_tower import DINOv2_MLP
-    from inference import get_3angle
+    prev_cwd = os.getcwd()
+    os.chdir(str(oa_dir))
+    try:
+        sys.path.insert(0, str(oa_dir))
+        from huggingface_hub import hf_hub_download
+        from transformers import AutoImageProcessor
+        from vision_tower import DINOv2_MLP
+        from inference import get_3angle
+    finally:
+        os.chdir(prev_cwd)
 
     ckpt_path = hf_hub_download(repo_id="Viglong/Orient-Anything", filename="croplargeEX2/dino_weight.pt", repo_type="model")
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    dino = DINOv2_MLP(dino_mode="large", in_dim=1024, out_dim=360 + 180 + 360 + 2, evaluate=True, mask_dino=False, frozen_back=False)
+    dino = DINOv2_MLP(dino_mode="large", in_dim=1024, out_dim=360 + 180 + 180 + 2, evaluate=True, mask_dino=False, frozen_back=False)
     dino.eval()
     dino.load_state_dict(torch.load(ckpt_path, map_location="cpu"))
     dino = dino.to(device)
@@ -417,7 +422,7 @@ def run_stage_system_a(
     import torch
     from unsloth import FastVisionModel
     from blender_env.scene_graph_tools import ATOMIC_TOOL_SYSTEM_PROMPT, DeclarativeSceneGraph, parse_atomic_tool_calls
-    from blender_env.vision_priors import MetricDepthPriorExtractor
+    from blender_env.vision_priors import MetricDepthPriorExtractor, format_geometry_prior_for_prompt
 
     manifest = json.loads((pilot_dir / "pilot_manifest.json").read_text(encoding="utf-8"))
     hy3d_timings_p = work_dir / "hy3d_shapes" / "hy3d_timings.json"
@@ -468,19 +473,20 @@ def run_stage_system_a(
                 for idx, gb in enumerate(sc["gt_boxes"])
             ]
 
-            asset_lines = []
+            priors_for_seed = dict(priors)
+            objs_for_seed = []
             for idx, (gb, gp) in enumerate(zip(sc["gt_boxes"], glb_paths)):
-                o3 = priors["objects_3d"][idx] if idx < len(priors.get("objects_3d", [])) else {}
-                asset_lines.append(
-                    f"  - name='{gb['name']}', kind='glb', source='{gp.name}', "
-                    f"prior_xy={o3.get('est_xy_m', [0.0, 0.6])}, prior_height_m={o3.get('est_height_m', 0.85)}"
-                )
+                o3 = dict(priors["objects_3d"][idx]) if idx < len(priors.get("objects_3d", [])) else {"label": gb["label"]}
+                o3["glb_path"] = str(gp)
+                o3["name"] = gb["name"]
+                objs_for_seed.append(o3)
+            priors_for_seed["objects_3d"] = objs_for_seed
+            prior_block = format_geometry_prior_for_prompt(priors_for_seed)
             user_prompt = (
                 "Reconstruct this indoor photograph into a 3D Blender scene using `set_environment` and `upsert_object` "
-                "for EVERY listed pre-generated Hunyuan3D-2 `.glb` object (adjusting `xy`, `target_height_m`, and `rot_z_deg` "
-                "to match the photograph), then call `finish_scene`.\n"
-                f"Room prior: width={priors['room_width_m']}m, depth={priors['room_depth_m']}m.\n"
-                "Pre-generated `.glb` assets:\n" + "\n".join(asset_lines)
+                "for EVERY listed pre-generated Hunyuan3D-2 `.glb` object (`kind='glb'`, adjusting `xy`, `target_height_m`, "
+                "and `rot_z_deg` to match the photograph), then call `finish_scene`.\n\n"
+                f"{prior_block}"
             )
             msgs = [
                 {"role": "system", "content": [{"type": "text", "text": ATOMIC_TOOL_SYSTEM_PROMPT}]},
@@ -510,15 +516,25 @@ def run_stage_system_a(
                 elif call["name"] == "upsert_object":
                     sg.apply_upsert_object(call.get("arguments", {}))
 
-            # Map VLM predictions back to the shared `.glb` list (falling back to prior anchor if VLM omitted an object)
+            # Map VLM predictions back to the shared `.glb` list by source filename, name, or index
             vlm_objs = list(sg.objects.values())
+            used_vlm_names: set[str] = set()
             boxes: list[OrientedBox3D] = []
             world_meshes: list[trimesh.Trimesh] = []
             for idx, (gb, gp) in enumerate(zip(sc["gt_boxes"], glb_paths)):
                 _pts, _n, unit_ext = load_canonical_mesh_samples(gp, n_samples=400)
-                matched = sg.objects.get(gb["name"])
-                if matched is None and idx < len(vlm_objs):
+                matched = None
+                for v_name, v_obj in sg.objects.items():
+                    if v_name in used_vlm_names:
+                        continue
+                    src_base = Path(str(v_obj.get("source", ""))).name
+                    if src_base == gp.name or v_name == gb["name"]:
+                        matched = v_obj
+                        used_vlm_names.add(v_name)
+                        break
+                if matched is None and idx < len(vlm_objs) and vlm_objs[idx]["name"] not in used_vlm_names:
                     matched = vlm_objs[idx]
+                    used_vlm_names.add(matched["name"])
                 if matched is not None:
                     xy = matched["xy"]
                     th = float(matched["target_height_m"])
@@ -674,10 +690,16 @@ def run_stage_sam3d(
 
             moge_npz = np.load(work_dir / "moge_cache" / f"{sid}.npz")
             c2w_cv = moge_npz["cam_to_world_4x4"].astype(np.float64)
+            pts_w_moge2 = moge_npz["points_world"].astype(np.float64)
+            vmask_moge2 = moge_npz["valid_mask"].astype(bool)
+            t_cam_w = c2w_cv[:3, 3]
+            r_c2w = c2w_cv[:3, :3]
 
             img_np = np.asarray(Image.open(pilot_dir / sc["photo_rel"]).convert("RGB"), dtype=np.uint8)
             c0_boxes: list[OrientedBox3D] = []
             c0_meshes: list[trimesh.Trimesh] = []
+            c0_cam_verts: list[np.ndarray] = []
+            scale_ratios: list[float] = []
             t_scene = 0.0
 
             for idx, gb in enumerate(sc["gt_boxes"]):
@@ -702,32 +724,58 @@ def run_stage_sam3d(
                 tfm = compose_transform(scale=out["scale"], rotation=r_l2c, translation=out["translation"])
                 v_p3d = tfm.transform_points(v_t.unsqueeze(0))[0].detach().float().cpu().numpy()
 
-                # PyTorch3D cam (+X left, +Y up, +Z fwd) -> OpenCV cam (+X right, +Y down, +Z fwd) -> World (+Z up, floor Z=0)
-                v_cv = np.stack([-v_p3d[:, 0], -v_p3d[:, 1], v_p3d[:, 2], np.ones(len(v_p3d))], axis=1)
-                v_world = (v_cv @ c2w_cv.T)[:, :3]
+                # PyTorch3D cam (+X left, +Y up, +Z fwd) -> OpenCV cam (+X right, +Y down, +Z fwd)
+                v_cv3 = np.stack([-v_p3d[:, 0], -v_p3d[:, 1], v_p3d[:, 2]], axis=1).astype(np.float64)
+                c0_cam_verts.append(v_cv3)
+
+                # Ratio between Layer-1 MoGe-2 metric camera distance and SAM3D's internal MoGe-1 SSI camera distance
+                m_valid = mask_bool & vmask_moge2
+                if int(m_valid.sum()) >= 16:
+                    d_moge2 = float(np.median(np.linalg.norm(pts_w_moge2[m_valid] - t_cam_w[None, :], axis=1)))
+                    d_sam3d = float(np.median(np.linalg.norm(v_cv3, axis=1)))
+                    if d_moge2 > 1e-3 and d_sam3d > 1e-3:
+                        scale_ratios.append(d_moge2 / d_sam3d)
+
+                v_world = v_cv3 @ r_c2w.T + t_cam_w[None, :]
                 glb_mesh.vertices = v_world
 
                 c0_meshes.append(glb_mesh)
                 c0_boxes.append(fit_gravity_aligned_obb_from_mesh(glb_mesh, label=gb["label"]))
 
+            # Raw SAM 3D Objects uses ScaleShiftInvariant MoGe-1 (`Ruicheng/moge-vitl`), so is_metric=False
             _save_prediction_bundle(
                 work_dir=work_dir,
                 system="C0_sam3d_raw",
                 seed=seed,
                 scene_id=sid,
-                is_metric=True,
+                is_metric=False,
                 wall_sec=t_scene,
                 boxes=c0_boxes,
                 world_meshes=c0_meshes,
             )
 
-            # System C1: apply contact/extent cleanup (`cleanup_contact_and_extents`) to C0
+            # System C1: calibrate SAM3D's global MoGe-1 SSI scale to Layer-1 MoGe-2 metric scale (is_metric=True),
+            # then apply physics-only floor interpenetration & horizontal collision cleanup (preserving elevated fixtures).
             t_c1 = time.perf_counter()
-            c1_boxes = cleanup_contact_and_extents(c0_boxes, floor_z=0.0)
+            s_cal = float(np.median(scale_ratios)) if scale_ratios else 1.0
+            c1_metric_meshes: list[trimesh.Trimesh] = []
+            c1_raw_metric_boxes: list[OrientedBox3D] = []
+            for m0, v_cv3, gb in zip(c0_meshes, c0_cam_verts, sc["gt_boxes"]):
+                m_met = m0.copy()
+                m_met.vertices = (s_cal * v_cv3) @ r_c2w.T + t_cam_w[None, :]
+                c1_metric_meshes.append(m_met)
+                c1_raw_metric_boxes.append(fit_gravity_aligned_obb_from_mesh(m_met, label=gb["label"]))
+
+            c1_boxes = cleanup_contact_and_extents(
+                c1_raw_metric_boxes,
+                floor_z=0.0,
+                snap_floor_tol_m=0.04,
+                max_floating_drop_m=0.0,
+            )
             c1_meshes: list[trimesh.Trimesh] = []
-            for m0, b0, b1 in zip(c0_meshes, c0_boxes, c1_boxes):
-                m1 = m0.copy()
-                delta = np.asarray(b1.center, dtype=np.float64) - np.asarray(b0.center, dtype=np.float64)
+            for m_met, b0_met, b1 in zip(c1_metric_meshes, c1_raw_metric_boxes, c1_boxes):
+                m1 = m_met.copy()
+                delta = np.asarray(b1.center, dtype=np.float64) - np.asarray(b0_met.center, dtype=np.float64)
                 m1.apply_translation(delta)
                 c1_meshes.append(m1)
             dt_c1 = time.perf_counter() - t_c1
@@ -741,7 +789,7 @@ def run_stage_sam3d(
                 wall_sec=t_scene + dt_c1,
                 boxes=c1_boxes,
                 world_meshes=c1_meshes,
-                extra={"cleanup_only_sec": round(dt_c1, 5)},
+                extra={"cleanup_only_sec": round(dt_c1, 5), "moge2_global_scale_factor": round(s_cal, 4)},
             )
             print(f"[Stage SAM3D] {sid} (seed={seed}): {t_scene:.2f}s ({len(c0_meshes)} objects -> C0 & C1 saved)")
 
