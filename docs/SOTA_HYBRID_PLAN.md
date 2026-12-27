@@ -4,7 +4,9 @@
 >
 > **Approach:** Geometry comes from vision models and solvers, not LLM-written coordinates. The VLM handles what they lack: object relations, materials, lighting, and visual correction. RL is used only if untrained search leaves a measurable gap.
 >
-> **Status (2026-12-27):** S0 and the S1.1 pilot are done; the S1 gate is still open. Next: stage `3D-FRONT`, push the fixes, run S1.2.
+> **Own model:** we also train a small **layout refiner** that corrects the best open system's object boxes. The aim is a trained model of ours that beats that system on 3D layout (stage S1R).
+>
+> **Status (2026-12-27):** S0 and the S1.1 pilot are done; the S1 gate is still open. The layout refiner passed a small free test. Next: (1) finish replacing the 30 `3D-FRONT` rooms, (2) smoke-test `Mira-Scene` on one scene, (3) run S1.2, (4) test the frozen refiner on S1.2's saved outputs.
 >
 > **Revision note (2026-12-26 v4):** Main changes from v3: (1) imported assets ignored `rot_z_deg` in every earlier phase; now fixed and tested, so Phase 13 must be re-run before it is a baseline; (2) `Hypersim` meshes are not free, so it is scored on 3D boxes and visible surfaces only; (3) `3D-FRONT` is limited to `MIDI`'s published test split; (4) raw `SAM 3D Objects` gets its own row, and 5 vs 7 DoF is an ablation; (5) margins come from the S1 pilot; (6) the asset-transfer check moves after SFT, where it can actually be run; (7) S1 is re-budgeted. Section 6 has the full history.
 
@@ -26,6 +28,7 @@ If 3D layout is worse than the best baseline, the claim fails, however good the 
 | :--- | :--- | :--- | :--- |
 | **1. Camera & room** | Focal length, pitch/roll, point map, floor/wall/ceiling planes, window cutouts | `MoGe-2` + `GroundingDINO`/`SAM-2` masks + gravity-constrained RANSAC planes | S1 |
 | **2. Objects** | Shape, texture, and initial pose per object | **Open:** `SAM 3D Objects` or `Hunyuan3D-2` | S1 |
+| **2b. Layout refiner (ours, trained)** | Correct every object's position, size and yaw, using all boxes and the depth points together | Off until it passes S1R | S1R |
 | **3. Pose & contact** | Final `x, y, z, yaw` + scale (uniform, or regularized `sx, sy, sz`), support, non-penetration | **Open:** contact + box-extent cleanup, or full solver | S1 |
 | **4. VLM agent** | Relations, duplicates, materials, lighting, small corrections | `Qwen2.5-VL-7B` + Best-of-*K* | S3 |
 
@@ -154,6 +157,32 @@ Same `Hypersim` + `3D-FRONT` scenes and same input masks where a system accepts 
 - **D wins:** keep `Hunyuan3D-2` + `Orient Anything` + the better of the 5/7-DoF solvers (reusing the audited S3 `.glb` cache directly).
 - **Neither wins:** stop. Diagnose by swapping in ground-truth camera, masks, and depth one at a time.
 
+### S1R — Layout refiner: our own trained model *(mostly local; one GPU pass)*
+**Why:** on the pilot, `SAM 3D Objects` scored `0.494` Box IoU. With perfect sizes it would score `0.581`, with perfect positions `0.630`, and with both `0.890`; perfect yaw adds almost nothing. Position and size are where a trained model can gain.
+
+**Model (`layout_refiner/`):** a small transformer that takes each object's predicted box, class, image position and `MoGe-2` points, plus background points, and corrects all boxes together. Shapes stay those of the backbone and move with their boxes. It runs after the backbone and before contact cleanup.
+
+**Free test — done (2026-12-27, $0).** Trained on 1,341 `Hypersim` training-split views with *simulated* `SAM 3D Objects` errors; tested on its *real* saved outputs for the 10 pilot scenes:
+
+| Version | Box IoU | Gain over raw (95% CI) |
+| :--- | :---: | :---: |
+| Raw `SAM 3D Objects` | `0.494` | — |
+| Each object alone (2 seeds) | `0.531` | `+0.037 [0.005, 0.071]` |
+| **All objects together (3 seeds)** | **`0.538`** | `+0.044 [0.010, 0.080]` |
+
+- 8 of 10 scenes improved. The simulated error levels were set using these same scenes, so this is not an independent test.
+- Refining objects together is not yet clearly better than one at a time, so do not claim that as a contribution.
+
+**Step 1 — independent test (after S1.2, $0).** Apply the three all-objects models, unchanged, to `C0`'s saved boxes and `MoGe-2` points on the 50 `Hypersim` views. Weights are frozen (SHA-256 starts `36be8f8bc940`, `ee0a50e0d78c`, `f8d76c806e3b`). Still to write: a script that refines S1 predictions and moves their meshes, since the current one only reads the pilot. Report `3D-FRONT` too, as an out-of-domain check that does not decide anything.
+- **Go to step 2 if**, averaged over the three models and resampling rooms, mean Box IoU gain is at least `+0.02` with its lower 95% bound above `0`, **and** the lower bound of the visible F1@5cm difference stays above `-0.03`.
+- **Otherwise stop:** leave the refiner out and use the S1 winner as is.
+
+**Step 2 — train on real mistakes (~3.6 GPU-hours, ~$2.1–2.3).** Run the better of `C0` and `E` on about 300 training-split views, then retrain on its real errors mixed with simulated ones. The cost assumes `C0` at its measured `7.4 s/object`; `E` is unmeasured. First check whether `C0`'s layout step alone, without meshes, gives usable boxes, as that would be cheaper. Also check that the `SAM License` allows training on its outputs. Choose settings only on validation rooms from the training split, never on S1 scenes.
+
+**Pass mark for "our model beats the baseline":** one final run on the 50 `Hypersim` views. The refined system must beat the best raw open system there (`C0` or `E`, whichever has the higher Box IoU) with the lower 95% bound of the Box IoU gain above `0`, and be no worse on visible F1@5cm (lower bound above `-0.03`). Beating `C0` alone does not count if `E` scores higher.
+
+These pass marks are judgment calls, set on 2026-12-27 before any S1.2 results. Do not change them afterwards.
+
 ### S2 — Occlusion and materials *(GPU)*
 - **Amodal completion:** build only if the S1 winner loses accuracy on occluded objects. Existing cached `.glb`s were made from visible pixels only, so occluded ones would need regenerating.
 - **`link_instances`** for repeated chairs and stools.
@@ -188,11 +217,12 @@ Remaining Vast.ai credit: **$28.32** as of 2026-12-27 (after the **$3.05** S1.1 
 | S0 | Local audit, yaw fix, name-exploit fix, harness *(completed)* | 0 | $0 |
 | S1.1 Pilot | Setup + 10 `Hypersim` scenes × 3 seeds × 6 variants *(completed)* | 4.9 | **$3.05** *(spent)* |
 | S1.2 Full | 80 scenes (`120` runs for B/C/D_5dof/E, `60` runs for A; timings measured below, except E: ~1.5 h assumed) | ~11.5 | ~$6.7–7.4 |
+| S1R | Test the frozen refiner locally ($0), then ~300 training views through the S1 winner and local retraining (assumes `SAM 3D` speed) | ~3.6 | ~$2.1–2.3 |
 | S2 | Ablations + partial occluded regeneration | ~3–4 | ~$2–2.5 |
 | S3a | 50 scenes × 3 seeds × `K=4` × 3 turns = 1,800 renders | ~7–8 | ~$4–5 |
 | S3b | SFT ~1 h + 2-turn GRPO ~5 h + held-out eval ~5–6 h | ~11–12 | ~$6.5–7.5 |
 | *(Contingency)* | Only if C1 wins S1 *and* the S3b transfer check fails (`SAM 3D` @ `7.4 s/obj`) | *(~3.1)* | *(~$1.9)* |
-| **Total S1–S3b** | *(including $3.05 spent on S1.1)* | **~37.5–40.5** *(+3.1 if re-cached)* | **~$22.3–25.5** *(~$24.2–27.4 w/ re-cache)* |
+| **Total S1–S3b** | *(including $3.05 spent on S1.1)* | **~41–44** *(+3.1 if re-cached)* | **~$24.4–27.8** *(~$26.3–29.7 w/ re-cache)* |
 | S4 gate | 48 GB GPU (`32B` zero-shot + Best-of-*K*) | ~4 | ~$2.5 *(within remaining credit)* |
 | S4 training | See `NEXT_GEN_32B_ARCHITECTURE.md` §7 | — | **Not funded in current credit** |
 
@@ -204,7 +234,7 @@ Remaining Vast.ai credit: **$28.32** as of 2026-12-27 (after the **$3.05** S1.1 
   - `System A` (`Phase 13 7B` Unsloth 4-bit): **`13.9 s/scene`** incremental VLM (`~0.25 h` on the 20-scene × 3-seed subset).
   - `System B` (`MIDI-3D`, `35` steps): **`16.6 s/object`** (`89.6 s/scene` at 5.4 objs). At 50 steps, estimate `~24 s/object`, `~3.6 h` for 120 scene-runs.
   - `Systems C0 & C1` (`SAM 3D Objects`, shape + vertex color, `24.4 GB` peak VRAM): **`7.4 s/object`** (`40.1 s/scene` at 5.4 objs → `~1.15 h` for 120 scene-runs; also cuts a potential 600-photo S3b re-cache from `~5 h` down to `~3.1 h` / `~$1.90`!).
-- **Budget headroom improved after pilot:** Because `SAM 3D Objects` runs in `7.4 s/object` (`3.4×` faster than `Hunyuan3D-2`) and `System A` + `D_7dof` are pruned early, **$28.32** remaining credit comfortably covers S1.2 (`~$7`), S2 (`~$2.3`), S3a (`~$4.5`), S3b (`~$7.0`), **and** the `$1.9` S3b `SAM 3D` re-cache contingency if needed (`~$3–6` buffer remaining).
+- **Budget headroom improved after pilot:** Because `SAM 3D Objects` runs in `7.4 s/object` (`3.4×` faster than `Hunyuan3D-2`) and `System A` + `D_7dof` are pruned early, **$28.32** remaining credit covers S1.2 (`~$7`), S1R (`~$2.2`), S2 (`~$2.3`), S3a (`~$4.5`), S3b (`~$7.0`), **and** the `$1.9` S3b `SAM 3D` re-cache contingency if needed (`~$2–5` buffer remaining).
 - Main uncosted item: engineering time, primarily the S3b two-turn rollout loop and `3D-FRONT` / CC0 `.blend` staging.
 
 ---
@@ -223,6 +253,7 @@ Remaining Vast.ai credit: **$28.32** as of 2026-12-27 (after the **$3.05** S1.1 
 | S3 cache coupling | Assumed ready (v1), audited only (v2), transfer test before S3b (v3) | v3 tested a trained agent before the phase that trains it | Transfer check after SFT, before GRPO |
 | RL justification & budget | Bundled SFT+RL at `$0.45/hr`; S1 at 6–8 h (v3) | Could not isolate RL gain; S1 had grown to 80 scenes | S3a/S3b split at ~$0.60/hr; S1 at 14–20 h |
 | Margins† | From S0 (v2–v3) | S0 never runs `MIDI` or `SAM 3D Objects` | From the S1 pilot, whose scenes are then excluded; separate, tighter margin for "no worse than C0" |
+| Trained model | Only the S3b agent (v1–v4) | Nothing trained targeted 3D layout, the main metric | S1R layout refiner (added 2026-12-27) |
 
 ## 7. References
 - `SAM 3D Objects`: [paper](https://arxiv.org/abs/2511.16624), [code](https://github.com/facebookresearch/sam-3d-objects)
