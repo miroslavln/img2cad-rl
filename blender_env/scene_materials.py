@@ -394,6 +394,26 @@ def aged_paint(color, dirt, reach=0.05, texture=None):
     return build
 
 
+def gilding(color, dirt, reach=0.03, shine=1.0):
+    """Old gold leaf: bright metal, burnished here and matt there, finely crumpled, with brown dirt left in the carving."""
+    def build(n, l, b):
+        tone, _ = noise_ramp(n, l, 3.5, [(0.3, (0.62, 0.56, 0.45)), (0.5, (0.95, 0.93, 0.9)), (0.7, (1, 1, 1))], 10, 0.7)
+        burnish, _ = noise_ramp(n, l, 9, [(0.35, (0.14,) * 3), (0.55, (0.24,) * 3), (0.72, (0.46,) * 3)], 8, 0.65)
+        _, leaf = noise_ramp(n, l, 160, [(0, (0, 0, 0)), (1, (1, 1, 1))], 3, 0.55)
+        open_, m = creases(n, l, reach), n.new("ShaderNodeMixRGB")
+        l.new(open_, m.inputs[0])
+        m.inputs[1].default_value = (*dirt, 1)
+        l.new(times(n, l, color, tone.outputs[0]), m.inputs[2])
+        l.new(m.outputs[0], b.inputs["Base Color"])
+        l.new(burnish.outputs[0], b.inputs["Roughness"])
+        metal = n.new("ShaderNodeMapRange")
+        metal.inputs["To Min"].default_value, metal.inputs["To Max"].default_value = 0.4 * shine, shine
+        l.new(open_, metal.inputs[0])
+        l.new(metal.outputs[0], b.inputs["Metallic"])
+        bump(n, l, b, leaf.outputs[0], 0.25, 0.0006)
+    return build
+
+
 def marble(color, vein, slab):
     """Polished slabs of `slab` metres with soft veins; every slab is cut from another block."""
     def build(n, l, b):
@@ -457,7 +477,7 @@ def artwork(name, coat=0.6, relief=None, tint=None):
         b.inputs["Coat Weight"].default_value, b.inputs["Coat Roughness"].default_value = coat, 0.06
         if relief:
             bump(n, l, b, scan(n, l, relief, 0.5, "disp"), 0.7, 0.004)
-            b.inputs["Sheen Weight"].default_value = 0.25
+            b.inputs["Specular IOR Level"].default_value = 0.1  # wool: no grey veil over the colours at low angles
     return build
 
 
@@ -574,6 +594,36 @@ def lampshade(color, power):
         k.inputs["To Min"].default_value, k.inputs["To Max"].default_value = power, power * 0.45
         b.inputs["Emission Color"].default_value = (*color, 1)
         l.new(k.outputs[0], b.inputs["Emission Strength"])
+    return build
+
+
+def alabaster(color, power):
+    """Lit stone bowl: amber, cloudy, with a hot spot over each of the three bulbs inside. Daylight hardly changes its colour."""
+    def build(n, l, b):
+        tc, glow = n.new("ShaderNodeTexCoord"), None
+        for i in range(3):
+            d, k = n.new("ShaderNodeVectorMath"), n.new("ShaderNodeMapRange")
+            d.operation = "DISTANCE"
+            d.inputs[1].default_value = (0.5 + 0.3 * math.cos(2.1 * i + 0.5), 0.5 + 0.3 * math.sin(2.1 * i + 0.5), 0.45)
+            l.new(tc.outputs["Generated"], d.inputs[0])
+            l.new(d.outputs["Value"], k.inputs[0])
+            k.interpolation_type = "SMOOTHERSTEP"
+            for x, v in (("From Min", 0.0), ("From Max", 0.6), ("To Min", 1.0), ("To Max", 0.0)):
+                k.inputs[x].default_value = v
+            if glow:
+                s = n.new("ShaderNodeMath")
+                l.new(glow, s.inputs[0])
+                l.new(k.outputs[0], s.inputs[1])
+                glow = s.outputs[0]
+            else:
+                glow = k.outputs[0]
+        cloud, _ = noise_ramp(n, l, 16, [(0.3, (0.7, 0.62, 0.5)), (0.6, (1, 1, 1))], 6, 0.6)
+        level = n.new("ShaderNodeMath")
+        level.operation, level.inputs[1].default_value, level.inputs[2].default_value = "MULTIPLY_ADD", power * 0.6, power * 0.5
+        l.new(glow, level.inputs[0])
+        l.new(times(n, l, color, cloud.outputs[0]), b.inputs["Emission Color"])
+        l.new(level.outputs[0], b.inputs["Emission Strength"])
+        b.inputs["Base Color"].default_value = (color[0] * 0.12, color[1] * 0.1, color[2] * 0.05, 1)
     return build
 
 

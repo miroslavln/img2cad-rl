@@ -470,31 +470,52 @@ def scrollwork():
 
 
 def carpet():
-    """Repeat of 80 x 80 cm: rose wreaths and gold flowers on near-black blue."""
-    ink, p = (14, 17, 26), Paint(80, 80, 16, (14, 17, 26), 41)
-    rosewood, moss, straw = (120, 48, 54), (54, 74, 56), (166, 132, 66)
-    for ox in (0, 40, 80):
-        for oy in (0, 40, 80):
-            main = (ox // 40 + oy // 40) % 2 == 0
-            r = 21.5 if main else 17
-            for q, c in ((r, rosewood), (r - 1.1, ink), (r - 1.9, straw), (r - 2.4, ink)):
-                p.oval(ox, oy, q, q, c)
-            for i in range(18):
-                a = TAU * i / 18
-                p.leaf(ox + (r - 5.2) * math.cos(a), oy + (r - 5.2) * math.sin(a), a + PI / 2, 4.6, moss, 0.5)
-                if i % 3 == 0:
-                    p.flower(ox + (r - 5) * math.cos(a), oy + (r - 5) * math.sin(a), 2.5, (176, 84, 88))
-            for q, c in ((r - 8, moss), (r - 8.8, ink)):
-                p.oval(ox, oy, q, q, c)
+    """Repeat of 120 x 120 cm: rose rings round gold flowers, joined by leafy garlands with bows, on near-black blue."""
+    ink, p = (13, 15, 21), Paint(120, 120, 12, (13, 15, 21), 41)
+    band, moss, straw, sky, rose = (168, 78, 80), (84, 98, 68), (182, 150, 78), (78, 108, 118), (182, 88, 94)
+
+    def bloom(x, y, r, turn):
+        """Open flower seen from above: broad notched petals round a blue-grey heart."""
+        for q, c, k in ((r, straw, 0.0), (r * 0.66, shade(straw, 0.8), PI / 8), (r * 0.4, sky, 0.0)):
             for i in range(8):
-                p.leaf(ox, oy, TAU * i / 8, r * 0.44, straw if main else (150, 70, 66), 0.55)
-            p.oval(ox, oy, 1.8, 1.8, rosewood)
-    for ox in (20, 60):
-        for oy in (20, 60):
-            for i in range(4):
-                p.scroll(ox + 4.6 * math.cos(PI / 4 + PI / 2 * i), oy + 4.6 * math.sin(PI / 4 + PI / 2 * i), 3, PI / 2 * i, 1.3, 0.8, straw, False)
-            p.flower(ox, oy, 2.6, (176, 84, 88))
-    p.finish("carpet", 0.5)
+                a = turn + k + TAU * i / 8
+                at = lambda u, w: (x + q * u * math.cos(a + w), y + q * u * math.sin(a + w))
+                for grow, tone in ((1.0, 0.45), (0.92, 0.95), (0.7, 1.2)):  # dark edge, petal, lighter middle
+                    p.poly(smooth([at(0.1, 0), *(at(u * grow, w * grow) for u, w in ((0.6, -0.33), (0.93, -0.3), (1.0, -0.13), (0.9, 0), (1.0, 0.13), (0.93, 0.3), (0.6, 0.33)))], 6, True), shade(c, tone))
+        p.oval(x, y, r * 0.13, r * 0.13, rose)
+
+    def garland(x0, y0, x1, y1):
+        a, L = math.atan2(y1 - y0, x1 - x0), math.hypot(x1 - x0, y1 - y0)
+        at = lambda t: (x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)
+        for i in range(7):  # broad curled leaves, growing from both ends towards the rose in the middle
+            t = 0.12 + 0.32 * i / 6
+            for q, d in ((t, a), (1 - t, a + PI)):
+                for s in (-1, 1):
+                    p.leaf(*at(q), d + s * (0.75 - 0.35 * i / 6), L * (0.17 - 0.008 * i), (moss, shade(straw, 0.8), shade(moss, 1.35))[i % 3], 0.5)
+        for s in (-1, 1):
+            p.flower(*at(0.5 + 0.062 * s), 2.3, shade(rose, 0.8))
+        p.flower(*at(0.5), 3.1, rose, 7)
+
+    for ox in range(0, 121, 60):
+        for oy in range(0, 121, 60):
+            for q, c in ((17.6, shade(straw, 0.75)), (17.0, shade(band, 0.7)), (16.4, band), (13.9, shade(band, 0.7)), (13.4, shade(straw, 0.75)), (12.9, ink)):
+                p.oval(ox, oy, q, q, c)
+            bloom(ox, oy, 10.5, 0.0)
+            bloom(ox + 30, oy + 30, 8.6, PI / 8)
+            for sx in (-1, 1):
+                for sy in (-1, 1):
+                    garland(ox + 30 * sx, oy, ox, oy + 30 * sy)
+    for ox in range(0, 121, 30):
+        for oy in range(0, 121, 30):
+            if (ox + oy) // 30 % 2:  # bows where the garlands cross
+                for i in range(4):
+                    a = PI / 2 * i
+                    loop = [(ox + q * math.cos(a + w), oy + q * math.sin(a + w)) for q, w in ((0.5, 0), (4.5, -0.42), (7.4, -0.22), (7.6, 0.16), (4.6, 0.3), (0.5, 0))]
+                    p.relief(smooth(loop, 8), 1.0, sky)
+                    p.leaf(ox, oy, a + PI / 4, 5.2, band, 0.5)
+                p.oval(ox, oy, 1.3, 1.3, straw)
+    p.im = p.im.filter(ImageFilter.GaussianBlur(3))  # edges melt into the pile
+    p.finish("carpet", 0.8)
 
 
 JOBS = {**{f"panel_{i}": (panel, i) for i in range(6)}, "frieze": (frieze,), "medal": (medal,), "sign": (sign,), "ceiling": (ceiling,), "scrollwork": (scrollwork,), "carpet": (carpet,)}

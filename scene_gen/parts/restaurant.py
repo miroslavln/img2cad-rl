@@ -713,12 +713,78 @@ def blossom_vase(sc, e, m, seed):
     copies(sc, ("CherryBloom",), bloom, [m @ MOVE(q) @ turn(rng.uniform(0, TAU)) @ turn(rng.uniform(-1.4, 1.4), "X") @ Matrix.Scale(rng.uniform(0.8, 1.35), 4) for q in pts], COL)
 
 
+def casement(sc, e, m, x0, x1, z0, z1):
+    """Glazed window filling a hole in a wall along local x at y = 0: gilt surround, dark bars, frosted lower third."""
+    bar, cut = sc.mat(e["wood"]), z0 + (z1 - z0) * 0.32
+    moulding("CasementFrame", x0 + 0.02, x1 - 0.02, z0 + 0.02, z1 - 0.02, -0.004, 0.07, sc.mat(e["trim"]), m, 0.035)
+    up = z0 + (z1 - z0) * 0.62
+    blocks("CasementBars", [(x0, x0 + 0.035, 0, 0.05, z0, z1), (x1 - 0.035, x1, 0, 0.05, z0, z1), (x0, x1, 0, 0.05, z0, z0 + 0.04), (x0, x1, 0, 0.05, z1 - 0.04, z1), (x0, x1, 0.005, 0.045, cut - 0.012, cut + 0.012), (x0, x1, 0.005, 0.045, up - 0.014, up + 0.014)], bar, m, COL, 0.004)
+    for name, a, b, mat in (("CasementFrosted", z0, cut, e["frosted"]), ("CasementPane", cut, z1, e["pane"])):
+        ob = T.add_mesh(name, [(x0, 0.025, a), (x1, 0.025, a), (x1, 0.025, b), (x0, 0.025, b)], [(0, 1, 2, 3)], sc.mat(mat), "Glass", False, m)
+        ob["see_through"] = mat == e["pane"]
+
+
+@part
+def painted_shopfront(sc, e):
+    """Red shop across the lane: panelled pilasters, a lettered fascia, a cornice and pale stone above; local x along it, facing -y."""
+    m, w = MOVE((*e["at"], 0)) @ turn(e["yaw"]), e["width"] / 2
+    paint, gilt, stone, dark = (sc.mat(e[k]) for k in ("paint", "gold", "stone", "dark"))
+    blocks("ShopWall", [(-w, w, 0.06, 0.2, 0, 2.75)], paint, m, COL)
+    n = max(2, round(2 * w / 1.1))
+    posts, panes, lines = [], [], []
+    for i in range(n + 1):
+        c = 2 * w * i / n - w
+        posts += [(c - 0.13, c + 0.13, -0.03, 0.08, 0, 2.12), (c - 0.16, c + 0.16, -0.06, 0.08, 0, 0.28), (c - 0.16, c + 0.16, -0.06, 0.08, 2.0, 2.12)]
+        moulding("ShopPanel", c - 0.075, c + 0.075, 0.42, 1.88, -0.03, 0.02, paint, m, 0.018)
+        lines += [(c - 0.055, c + 0.055, -0.0345, -0.03, z, z + 0.008) for z in (0.46, 1.84)]
+        if i < n:
+            a, b = c + 0.13, c + 2 * w / n - 0.13
+            posts += [(a, b, 0.0, 0.08, 0, 0.62), (a, b, 0.0, 0.08, 1.98, 2.12), (a, a + 0.05, 0.01, 0.08, 0.6, 2.0), (b - 0.05, b, 0.01, 0.08, 0.6, 2.0)]
+            moulding("ShopPanel", a + 0.09, b - 0.09, 0.13, 0.52, 0.0, 0.025, paint, m, 0.02)
+            panes.append((a, b, 0.045, 0.058, 0.62, 1.98))
+    blocks("ShopPosts", posts + [(-w, w, -0.04, 0.08, 2.12, 2.6), (-w, w, -0.12, 0.08, 2.6, 2.66), (-w, w, -0.17, 0.08, 2.66, 2.75)], paint, m, COL, 0.008)
+    blocks("ShopLines", lines + [(-w, w, -0.0445, -0.04, z, z + 0.012) for z in (2.16, 2.55)], gilt, m, COL)
+    blocks("ShopPane", panes, dark, m, COL)
+    blocks("ShopStone", [(-w - 1.5, w + 1.5, 0.05, 0.3, 2.75, 7.0), (-w - 1.5, w + 1.5, -0.08, 0.1, 3.1, 3.2)] + [(2 * w * i / n - w - 0.17, 2 * w * i / n - w + 0.17, -0.02, 0.1, 3.2, 6.6) for i in range(n + 1)], stone, m, COL, 0.02)
+    for x in e["letters"]:
+        cu = bpy.data.curves.new("ShopLetters", "FONT")
+        cu.body, cu.size, cu.align_x, cu.shear, cu.extrude, cu.space_character = e["name"], 0.2, "CENTER", 0.25, 0.006, 1.12
+        ob = bpy.data.objects.new("ShopLetters", cu)
+        ob.matrix_world = m @ MOVE((x, -0.048, 2.28)) @ turn(PI / 2, "X")
+        cu.materials.append(gilt)
+        T.collection(COL).objects.link(ob)
+
+
 @part
 def service_alcove(sc, e):
-    """Dark room seen through an opening in a wall frame: panelled back, balusters, a red curtain or a host's desk."""
+    """Dark room seen through an opening in a wall frame: panelled back, balusters, a red curtain or a host's desk.
+
+    `window` = [x0, x1, z0, z1] opens the back wall and `side_windows` = [[depth0, depth1], ...] the left one.
+    """
     m, dark, w, d, h = MOVE((*e["at"], 0)) @ turn(e["yaw"]), sc.mat(e["wood"]), e["width"], e["depth"], e["height"]
-    blocks("AlcoveShell", [(0, w, d, d + 0.05, 0, h), (-0.05, 0, 0.12, d, 0, h), (w, w + 0.05, 0.12, d, 0, h), (0, w, 0.12, d, h, h + 0.05)], dark, m, COL)
-    blocks("AlcovePanels", [(w * i / 3 + 0.06, w * (i + 1) / 3 - 0.06, d - 0.02, d, z0, z1) for i in range(3) for z0, z1 in ((0.15, 0.85), (1.0, 2.5))], dark, m, COL, 0.012)
+    shell = [(w, w + 0.05, 0.12, d, 0, h), (0, w, 0.12, d, h, h + 0.05)]
+    if e.get("window"):
+        a, b, lo, hi = e["window"]
+        shell += [(0, a, d, d + 0.05, 0, h), (b, w, d, d + 0.05, 0, h), (a, b, d, d + 0.05, 0, lo), (a, b, d, d + 0.05, hi, h)]
+        panels = [(0.08, a - 0.12)]
+        casement(sc, e, m @ MOVE((0, d, 0)), a, b, lo, hi)
+    else:
+        shell += [(0, w, d, d + 0.05, 0, h)]
+        panels = [(w * i / 3 + 0.06, w * (i + 1) / 3 - 0.06) for i in range(3)]
+    at, sides = 0.12, e.get("side_windows", [])
+    for a, b in sides:
+        shell += [(-0.05, 0, at, a, 0, h), (-0.05, 0, a, b, 0, 0.95), (-0.05, 0, a, b, 2.62, h)]
+        casement(sc, e, m @ turn(PI / 2), a, b, 0.95, 2.62)  # local x runs into the depth, the room towards -y
+        at = b
+    shell.append((-0.05, 0, at, d, 0, h))
+    blocks("AlcoveShell", shell, dark, m, COL)
+    spots = [(p, q, d - 0.02, d, z0, z1) for p, q in panels for z0, z1 in ((0.15, 0.85), (1.0, 2.5))]
+    blocks("AlcovePanels", spots, dark, m, COL, 0.012)
+    if e.get("trim"):  # gilt fillets on the panels, a cornice, and a moulding round every window
+        gilt = sc.mat(e["trim"])
+        for p, q, _, y, z0, z1 in spots:
+            moulding("AlcoveFillet", p + 0.05, q - 0.05, z0 + 0.05, z1 - 0.05, y - 0.018, 0.014, gilt, m, 0.01)
+        blocks("AlcoveCornice", [(0, w, d - 0.07, d, h - 0.1, h - 0.06), (0, w, d - 0.04, d, h - 0.16, h - 0.14), (0, 0.07, 0.12, d, h - 0.1, h - 0.06), (0, 0.04, 0.12, d, h - 0.16, h - 0.14)], gilt, m, COL, 0.006)
     if e.get("stairs"):
         n = int(w / 0.13)
         sp = [m @ MOVE((w * (i + 0.5) / n, 0.7, 1.35)) for i in range(n)]
@@ -738,13 +804,10 @@ def service_alcove(sc, e):
             lathe("RailPost", [(0.016, 0), (0.008, 0.01), (0.008, 0.04), (0.018, 0.05)], gold, m @ MOVE((x, -0.28, 1.98)), COL, 14)
     if e.get("curtain"):
         a, b = e["curtain"]
-        n = 120
-        vs = [(a + (b - a) * i / n, 0.25 + (0.045 + 0.012 * math.sin(i * 0.21)) * math.sin(TAU * i / n * (b - a) / 0.11), z) for z in (0.02, h - 0.1) for i in range(n + 1)]
+        n, top = 120, e.get("curtain_top", h - 0.1)
+        vs = [(a + (b - a) * i / n, 0.25 + (0.045 + 0.012 * math.sin(i * 0.21)) * math.sin(TAU * i / n * (b - a) / 0.11), z) for z in (0.02, top) for i in range(n + 1)]
+        T.cylinder("CurtainRail", m @ V((a - 0.02, 0.25, top + 0.012)), m @ V((b + 0.02, 0.25, top + 0.012)), 0.011, sc.mat(e["ink"]), COL, n=14)
         T.add_mesh("Curtain", vs, [(i, i + 1, n + 2 + i, n + 1 + i) for i in range(n)], sc.mat(e["velvet"]), COL, True, m)
-    if e.get("window"):
-        a, b = e["window"]
-        blocks("AlcoveWindow", [(a, b, d - 0.06, d - 0.04, 1.0, 2.45)], sc.mat(e["daylight"]), m, "Lights")
-        blocks("AlcoveWindowBars", [(a - 0.05, a, d - 0.1, d, 0.95, 2.5), (b, b + 0.05, d - 0.1, d, 0.95, 2.5), (a, b, d - 0.1, d, 1.68, 1.72), ((a + b) / 2 - 0.02, (a + b) / 2 + 0.02, d - 0.1, d, 0.95, 2.5)], dark, m, COL)
 
 
 def shops(sc, e, m, L, b, bays):

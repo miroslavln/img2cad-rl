@@ -54,6 +54,8 @@ KINDS = {  # material kind -> texture builder for its settings
     "wood": lambda q: MT.wood(tuple(q["color"]), q.get("wear", 0.0)),
     "timber": lambda q: MT.timber(q["texture"], q["tile"], tuple(q["tint"]), q.get("wear", 0.5), q.get("sideways", False), q.get("relief", 0.7), q.get("shine", 1.0)),
     "aged_paint": lambda q: MT.aged_paint(tuple(q["color"]), tuple(q["dirt"]), q.get("reach", 0.05), q.get("texture")),
+    "gilding": lambda q: MT.gilding(tuple(q["color"]), tuple(q["dirt"]), q.get("reach", 0.03), q.get("metal", 1.0)),
+    "alabaster": lambda q: MT.alabaster(tuple(q["color"]), q["power"]),
     "marble": lambda q: MT.marble(tuple(q["color"]), tuple(q["vein"]), q["slab"]),
     "bindings": lambda q: MT.bindings,
     "art": lambda q: MT.artwork(q["picture"], q.get("coat", 0.6), q.get("relief"), tuple(q["tint"]) if "tint" in q else None),
