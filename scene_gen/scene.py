@@ -61,7 +61,7 @@ KINDS = {  # material kind -> texture builder for its settings
     "velvet": lambda q: MT.velvet(tuple(q["color"])),
     "damask": lambda q: MT.damask(tuple(q["color"])),
     "clear_glass": lambda q: MT.see_through(tuple(q["color"]), q.get("frost", 0.0)),
-    "pane": lambda q: MT.pane(tuple(q["color"]), q.get("frost", 0.0), q.get("ior", 1.45)),
+    "pane": lambda q: MT.pane(tuple(q["color"]), q.get("frost", 0.0), q.get("ior", 1.45), q.get("milky", False)),
     "lampshade": lambda q: MT.lampshade(tuple(q["color"]), q["power"]),
     "hammered": lambda q: MT.hammered(q.get("scale", 16.0)),
     "canvas": lambda q: MT.canvas(tuple(q["color"])),

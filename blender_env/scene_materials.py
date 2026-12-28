@@ -486,16 +486,43 @@ def velvet(color):
 
 
 def damask(color):
-    """Pressed linen with a woven flower pattern that shows only in the shine, and faint ironing creases."""
+    """Pressed linen: the woven flowers are smoother than the ground, folds from the ironing press cross it, and it is never quite flat."""
+    def math_node(n, l, kind, a, b=0.0):
+        x = n.new("ShaderNodeMath")
+        x.operation = kind
+        for i, v in enumerate((a, b)):
+            if isinstance(v, (int, float)):
+                x.inputs[i].default_value = v
+            else:
+                l.new(v, x.inputs[i])
+        return x.outputs[0]
+
     def build(n, l, b):
-        bw, r = n.new("ShaderNodeRGBToBW"), n.new("ShaderNodeMapRange")
+        bw, r, gloss = n.new("ShaderNodeRGBToBW"), n.new("ShaderNodeMapRange"), n.new("ShaderNodeMapRange")
         l.new(scan(n, l, "floral_jacquard", 0.45), bw.inputs[0])
-        l.new(bw.outputs[0], r.inputs[0])
-        r.inputs["From Max"].default_value, r.inputs["To Min"].default_value, r.inputs["To Max"].default_value = 0.25, 0.92, 1.04
+        for x, lo, hi in ((r, 0.8, 1.05), (gloss, 0.85, 0.42)):
+            l.new(bw.outputs[0], x.inputs[0])
+            x.inputs["From Max"].default_value, x.inputs["To Min"].default_value, x.inputs["To Max"].default_value = 0.25, lo, hi
         l.new(times(n, l, color, r.outputs[0]), b.inputs["Base Color"])
+        l.new(gloss.outputs[0], b.inputs["Roughness"])
         b.inputs["Sheen Weight"].default_value = 0.2
         b.inputs["Subsurface Weight"].default_value, b.inputs["Subsurface Scale"].default_value = 0.12, 0.01
-        bump(n, l, b, scan(n, l, "floral_jacquard", 0.45, "disp"), 0.25, 0.0015)
+        tc, sep = n.new("ShaderNodeTexCoord"), n.new("ShaderNodeSeparateXYZ")
+        l.new(tc.outputs["Object"], sep.inputs[0])
+        ridge = []
+        for axis in ("X", "Y"):  # sharp folds every 24 cm
+            d = math_node(n, l, "PINGPONG", sep.outputs[axis], 0.12)
+            ridge.append(math_node(n, l, "EXPONENT", math_node(n, l, "MULTIPLY", d, -260.0)))
+        rumple, _ = noise_ramp(n, l, 5.5, [(0.3, (0, 0, 0)), (0.7, (1, 1, 1))], 3, 0.5)
+        soft = n.new("ShaderNodeRGBToBW")
+        l.new(rumple.outputs[0], soft.inputs[0])
+        height = math_node(n, l, "ADD", math_node(n, l, "MULTIPLY", math_node(n, l, "ADD", *ridge), 0.3), soft.outputs[0])
+        bump(n, l, b, scan(n, l, "floral_jacquard", 0.45, "disp"), 0.5, 0.002)
+        weave = b.inputs["Normal"].links[0].from_node
+        x = n.new("ShaderNodeBump")
+        x.inputs["Strength"].default_value, x.inputs["Distance"].default_value = 0.7, 0.006
+        l.new(height, x.inputs["Height"])
+        l.new(x.outputs[0], weave.inputs["Normal"])
     return build
 
 
@@ -509,7 +536,7 @@ def see_through(color, frost=0.0):
         both.operation = "MAXIMUM"
         l.new(path.outputs["Is Shadow Ray"], both.inputs[0])
         l.new(path.outputs["Is Diffuse Ray"], both.inputs[1])
-        clear.inputs[0].default_value = (*(0.93 * c for c in color), 1)
+        clear.inputs[0].default_value = (*(0.97 * c for c in color), 1)
         l.new(both.outputs[0], mix.inputs[0])
         l.new(b.outputs[0], mix.inputs[1])
         l.new(clear.outputs[0], mix.inputs[2])
@@ -517,12 +544,14 @@ def see_through(color, frost=0.0):
     return build
 
 
-def pane(color, frost, index=1.45):
-    """Single sheet of window glass: a faint reflection over clear or milky light."""
+def pane(color, frost, index=1.45, milky=False):
+    """Single sheet of window glass: a faint reflection over a clear or blurred view, or (`milky`) over plain white light."""
     def build(n, l, b):
         o = next(x for x in n if x.type == "OUTPUT_MATERIAL")
-        mix, clear, fr = n.new("ShaderNodeMixShader"), n.new("ShaderNodeBsdfTransparent" if not frost else "ShaderNodeBsdfTranslucent"), n.new("ShaderNodeFresnel")
+        mix, clear, fr = n.new("ShaderNodeMixShader"), n.new("ShaderNodeBsdfTranslucent" if milky else "ShaderNodeBsdfRefraction" if frost else "ShaderNodeBsdfTransparent"), n.new("ShaderNodeFresnel")
         clear.inputs["Color"].default_value = (*color, 1)
+        if frost and not milky:  # lights behind it melt into soft patches
+            clear.inputs["Roughness"].default_value, clear.inputs["IOR"].default_value = frost, 1.12
         b.inputs["Metallic"].default_value, b.inputs["Roughness"].default_value, b.inputs["Base Color"].default_value = 1.0, 0.35 if frost else 0.0, (1, 1, 1, 1)
         geo, ior = n.new("ShaderNodeNewGeometry"), n.new("ShaderNodeMapRange")  # the same reflection from both sides of the sheet
         ior.inputs["To Min"].default_value, ior.inputs["To Max"].default_value = index, 1 / index

@@ -32,7 +32,7 @@ def make_spec(night: bool = False) -> dict:
         dict(type="patterned_carpet", x=[X[0], 4.4], y=[Y[0], 10.7], tile=0.98, material="carpet"),
         dict(type="service_alcove", at=[X[1], 5.2], yaw=-Q, width=1.8, depth=2.2, height=2.78, stairs=True, wood="lacquer"),
         dict(type="service_alcove", at=[X[0] + 0.28, Y[1]], yaw=0.0, width=1.94, depth=2.4, height=2.78, desk=[0.1, 0.92], curtain=[0.98, 1.3], window=[1.42, 1.9], wood="lacquer", paper="paper", ink="gold", velvet="velvet", daylight="daylight"),
-        dict(type="arcade_street", fronts=[[-9.5, 13.0, Q, 15], [0.0, -9.0, 2 * Q, 9]], stone="stone", shade="shop", paving="paving", globe="globe", lamps=60 if night else 0),
+        dict(type="arcade_street", fronts=[[-9.5, 13.0, Q, 15], [0.0, -9.0, 2 * Q, 9]], stone="stone", shade="shop", paving="paving", globe="globe", shoplight="shoplight", lamps=26 if night else 0),
     ]
     if not night:
         structure += [dict(type="tree", center=[x, y], height=h, width=w, leaves="leaves", bark="bark") for x, y, h, w in ((-6.4, 9.0, 4.6, 3.4), (-6.0, 13.5, 5.2, 3.8), (-6.8, 4.6, 4.8, 3.2), (-1.6, -5.2, 4.6, 3.4), (2.4, -5.6, 5.0, 3.6))]
@@ -45,12 +45,12 @@ def make_spec(night: bool = False) -> dict:
               [-1.95, 2.75, 0.0, 0.72, 0.72, "wh"], [-1.98, 3.95, 0.0, 0.72, 0.72, "wh"], [-1.95, 6.1, 0.0, 0.72, 0.72, "wh"], [-1.95, 7.05, 0.0, 0.72, 0.72, "wh"]]
     if night:
         tables = [[*t[:5], t[5].replace("h", "") + "c"] if i != 1 else t for i, t in enumerate(tables)]
-    chairs = [[0.2, 1.5, Q], [0.17, 2.72, Q + 0.05], [0.22, 4.68, Q], [0.24, 5.1, Q - 0.04], [0.22, 5.75, Q], [0.2, 7.2, Q], [-0.5, 1.66, 2 * Q + 0.05], [-1.35, 3.95, -Q], [-1.33, 6.1, -Q - 0.05]]
+    chairs = [[0.11, 1.5, Q], [0.1, 2.76, Q + 0.05], [0.1, 4.68, Q], [0.12, 5.18, Q - 0.04], [0.11, 5.75, Q], [0.06, 7.2, Q], [-0.5, 1.66, 2 * Q + 0.05], [-1.29, 3.95, -Q], [-1.27, 6.1, -Q - 0.05]]
     items = [
         dict(type="laid_tables", at=tables, height=0.745, hang=0.42, flame=1.1, cloth="linen", iron="lacquer", china="china", rim="rim", silver="silver", napkin="linen", glass="glass", wine="wine", fire="fire", paper="paper", rose="rose", brass="brass"),
         dict(type="lacquer_chairs", at=chairs, lacquer="lacquer", gold="gilt_line", velvet="velvet"),
         dict(type="waiter_tables", at=[[-0.86, 3.42, 0.62, 0.42], [-0.62, 5.15, 0.6, 0.4]], height=0.72, wood="lacquer", cloth="linen"),
-        dict(type="velvet_banquette", at=[[1.78, 6.7, -Q, 2.9], [1.66, 2.35, -Q, 3.0], [-2.95, 3.0, Q, 5.0], [-2.95, 6.9, Q, 2.5], [-2.35, 5.05, 2 * Q, 0.95]], velvet="velvet", wood="lacquer", gold="gilt_line"),
+        dict(type="velvet_banquette", at=[[1.78, 6.475, -Q, 3.35], [1.66, 2.35, -Q, 3.0], [-2.95, 3.0, Q, 5.0], [-2.95, 6.9, Q, 2.5], [-2.35, 5.05, 2 * Q, 0.95]], velvet="velvet", wood="lacquer", gold="gilt_line"),
         dict(type="alabaster_chandelier", at=[[-0.7, 4.5, 3.36, 1.17, 0.46, 8], [-1.98, 6.45, 3.36, 0.92, 0.23, 4], [0.74, 6.45, 3.36, 0.92, 0.23, 4], [-1.98, 2.0, 3.36, 0.92, 0.23, 4]], bowl="bowl", power=p, **lights),
         dict(type="mirror_sconces", at=[[X[1] - 0.02, 7.0, -Q], [X[1] - 0.02, 1.85, -Q]], top=2.72, power=p, **lights),
         dict(type="marquetry_cabinet", center=[1.93, 4.5], yaw=0.0, size=[0.5, 0.42, 0.92], load="champagne", wood="mahogany", gold="gilt_line", marble="red_marble", inlay="inlay", silver="silver", ice="glass", paper="paper", cover="cover"),
@@ -64,12 +64,12 @@ def make_spec(night: bool = False) -> dict:
         "gold": dict(kind="aged_paint", color=(0.8, 0.52, 0.15), dirt=(0.2, 0.11, 0.04), rough=0.33, metal=0.85, reach=0.025), "gilt_line": dict(kind="plain", color=(0.78, 0.52, 0.18), rough=0.3, metal=1.0), "gilt_wood": dict(kind="aged_paint", color=(0.24, 0.12, 0.045), dirt=(0.3, 0.2, 0.12), rough=0.4, metal=0.25, reach=0.05),
         "lacquer": dict(kind="plain", color=(0.012, 0.011, 0.012), rough=0.16), "mahogany": dict(kind="timber", texture="walnut_veneer_02", tile=0.8, tint=(0.13, 0.04, 0.02), color=(0.08, 0.025, 0.015), wear=0.3, sideways=True, relief=0.1, shine=0.45), "inlay": dict(kind="plain", color=(0.4, 0.2, 0.07), rough=0.3),
         "red_marble": dict(kind="marble", color=(0.2, 0.075, 0.055), vein=(0.42, 0.33, 0.28), slab=3.0), "velvet": dict(kind="velvet", color=(0.13, 0.004, 0.01), rough=0.9), "linen": dict(kind="damask", color=(0.8, 0.79, 0.77), rough=0.75),
-        "mirror": dict(kind="old_mirror", color=(0.8, 0.8, 0.76), rough=0.02), "frosted": dict(kind="pane", color=(0.9, 0.68, 0.42) if night else (0.9, 0.9, 0.84), frost=0.4), "pane": dict(kind="pane", color=(0.93, 0.95, 0.94)), "glass": dict(kind="pane", color=(0.95, 0.96, 0.96), ior=1.6),
+        "mirror": dict(kind="old_mirror", color=(0.8, 0.8, 0.76), rough=0.02), "frosted": dict(kind="pane", color=(0.95, 0.9, 0.8) if night else (0.9, 0.9, 0.84), frost=0.45, milky=not night), "pane": dict(kind="pane", color=(0.93, 0.95, 0.94)), "glass": dict(kind="clear_glass", color=(1.0, 1.0, 1.0)),
         "china": dict(kind="plain", color=(0.82, 0.81, 0.77), rough=0.08), "rim": dict(kind="plain", color=(0.55, 0.42, 0.14), rough=0.25, metal=0.9), "silver": dict(kind="plain", color=(0.86, 0.84, 0.8), rough=0.14, metal=1.0), "paper": dict(kind="plain", color=(0.8, 0.78, 0.72), rough=0.6), "cover": dict(kind="plain", color=(0.16, 0.02, 0.05), rough=0.5),
         "brass": dict(kind="plain", color=(0.8, 0.52, 0.18), rough=0.2, metal=1.0), "wax": dict(kind="glow", color=(1.0, 0.62, 0.28), power=2.5 * glowing), "bulb": dict(kind="glow", color=(1.0, 0.7, 0.36), power=22.0), "shade": dict(kind="lampshade", color=(1.0, 0.5, 0.12), power=0.75 * glowing, rough=0.8), "bowl": dict(kind="lampshade", color=(1.0, 0.3, 0.01), power=0.9 * glowing, rough=0.3),
         "blossom": dict(kind="plain", color=(0.62, 0.25, 0.42), rough=0.7), "rose": dict(kind="plain", color=(0.42, 0.008, 0.02), rough=0.55), "stone": dict(kind="scan", texture="plastered_wall_04", color=(0.6, 0.56, 0.48), tint=(0.95, 0.88, 0.74) if night else (0.6, 0.54, 0.43), tile=2.5, depth=0.01, strength=0.5), "shop": dict(kind="plain", color=(0.05, 0.045, 0.04), rough=0.15), "paving": dict(kind="scan", texture="concrete_floor_02", color=(0.4, 0.4, 0.4), tint=(0.9, 0.86, 0.78) if night else (0.4, 0.38, 0.34), tile=3.0, depth=0.01),
         "wine": dict(kind="plain", color=(0.09, 0.002, 0.008), rough=0.03), "leaves": dict(kind="blades", color=(0.12, 0.2, 0.05)), "bark": dict(kind="plain", color=(0.1, 0.07, 0.05), rough=0.9),
-        "fire": dict(kind="glow", color=(1.0, 0.5, 0.13), power=16.0), "globe": dict(kind="glow", color=(1.0, 0.7, 0.36), power=12.0), "daylight": dict(kind="glow", color=(0.1, 0.14, 0.3) if night else (0.86, 0.94, 1.0), power=0.35 if night else 3.0),
+        "shoplight": dict(kind="glow", color=(1.0, 0.47, 0.14), power=0.55), "fire": dict(kind="glow", color=(1.0, 0.5, 0.13), power=16.0), "globe": dict(kind="glow", color=(1.0, 0.7, 0.36), power=12.0), "daylight": dict(kind="glow", color=(0.1, 0.14, 0.3) if night else (0.86, 0.94, 1.0), power=0.35 if night else 3.0),
     }
     if night:
         sky, light = [(0.03, 0.045, 0.11), (0.02, 0.035, 0.1), (0.008, 0.015, 0.05)], 0.6

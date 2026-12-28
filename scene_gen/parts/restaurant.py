@@ -150,7 +150,15 @@ def window(sc, e, m, x0, x1, sill, head):
     blocks("WindowFrame", [(x0, x0 + 0.06, 0.0, 0.1, sill, head), (x1 - 0.06, x1, 0.0, 0.1, sill, head), (x0, x1, 0.0, 0.1, head - 0.07, head), (x0, x1, 0.0, 0.1, sill, sill + 0.05), (x0, x1, 0.02, 0.08, 1.98, 2.02), *split], frame, m, COL, 0.006)
     T.cylinder("WindowBar", m @ V((x0 + 0.05, 0.0, 1.56)), m @ V((x1 - 0.05, 0.0, 1.56)), 0.012, brass, COL, n=16)
     pane = lambda name, z0, z1, mat: T.add_mesh(name, [(x0 + 0.05, 0.05, z0), (x1 - 0.05, 0.05, z0), (x1 - 0.05, 0.05, z1), (x0 + 0.05, 0.05, z1)], [(0, 1, 2, 3)], mat, "Glass", False, m)
-    pane("FrostedPane", sill + 0.04, 1.56, sc.mat(e["frosted"]))
+    # etched panes: frosted glass with a clear line running round inside the edge
+    edges = [x0 + 0.06, mid - 0.02, mid + 0.02, x1 - 0.06] if split else [x0 + 0.06, x1 - 0.06]
+    for a, b in zip(edges[::2], edges[1::2]):
+        z0, z1, g, k = sill + 0.05, 1.55, 0.07, 0.085
+        rects = [(a, b, z0, z0 + g), (a, b, z1 - g, z1), (a, a + g, z0 + g, z1 - g), (b - g, b, z0 + g, z1 - g), (a + k, b - k, z0 + k, z1 - k)]
+        shape("FrostedPane", [[m @ V(p) for p in ((p0, 0.05, q0), (p1, 0.05, q0), (p1, 0.05, q1), (p0, 0.05, q1))] for p0, p1, q0, q1 in rects], sc.mat(e["frosted"]), "Glass")
+    line = pane("EtchedLine", sill + 0.04, 1.56, sc.mat(e["pane"]))
+    line["see_through"] = True
+    line.data.transform(MOVE((0, 0.008, 0)))  # just behind the frosted sheets
     pane("ClearPane", 1.56, head - 0.05, sc.mat(e["pane"]))["see_through"] = True
 
 
@@ -440,7 +448,8 @@ def drape(w, d, h, hang, seed):
     s = c.settings
     s.quality, s.mass, s.air_damping = 7, 0.35, 2.0
     s.tension_stiffness = s.compression_stiffness = 25
-    s.shear_stiffness, s.bending_stiffness = 12, 0.35
+    s.shear_stiffness, s.bending_stiffness = 8, 0.08
+    s.shrink_min = -0.012  # a little too much cloth, so that it ripples
     c.collision_settings.collision_quality, c.collision_settings.distance_min = 3, 0.004
     c.point_cache.frame_start, c.point_cache.frame_end = 1, 44
     sim.frame_start, sim.frame_end = 1, 44
@@ -462,7 +471,11 @@ def wine_glass(sc, e, r, bowl, stem):
     z = stem
     outer = [(0, 0.0), (0.033, 0.0), (0.034, 0.0015), (0.015, 0.004), (0.005, 0.009), (0.0036, 0.02), (0.0034, z - 0.012), (0.006, z - 0.002)]
     cup = [(r * math.sin(PI * 0.62 * i / 14) ** 0.8 * (1 if i < 10 else 1 - 0.035 * (i - 9)), z + bowl * (i / 14) ** 1.25) for i in range(1, 15)]
-    inner = [(max(0, q - 0.0007), zz + 0.001) for q, zz in cup[::-1]]
+    # rings close to the lip keep its rounding from bending the light in the rest of the bowl
+    (q, zz), (p, y) = cup[-1], cup[-2]
+    down = lambda t: (q + (p - q) * t, zz + (y - zz) * t)
+    cup[-1:] = [down(0.05), down(0.015), (q, zz)]
+    inner = [(max(0, q - 0.0006), zz + 0.0009 * (zz < z + bowl * 0.85)) for q, zz in cup[::-1]]
     return lathe("WineGlass", outer + cup + inner + [(0, z + 0.003)], sc.mat(e["glass"]), Matrix(), "Glass", 40)
 
 
@@ -601,7 +614,7 @@ def rose(sc, colour, m, r=0.032):
 
 def rose_vase(sc, e, m):
     """Single red rose in a slim glass."""
-    lathe("BudVase", [(0, 0), (0.024, 0), (0.026, 0.004), (0.02, 0.02), (0.011, 0.06), (0.009, 0.1), (0.012, 0.13), (0.011, 0.13), (0.008, 0.1), (0.009, 0.06), (0.017, 0.02), (0, 0.008)], sc.mat(e["glass"]), m, "Glass", 32)
+    lathe("BudVase", [(0, 0), (0.024, 0), (0.026, 0.004), (0.02, 0.02), (0.011, 0.06), (0.009, 0.1), (0.0117, 0.127), (0.01195, 0.1295), (0.012, 0.13), (0.011, 0.13), (0.01095, 0.1295), (0.0107, 0.127), (0.008, 0.1), (0.009, 0.06), (0.017, 0.02), (0, 0.008)], sc.mat(e["glass"]), m, "Glass", 32)
     green = sc.plain("RoseStem", (0.05, 0.12, 0.035), 0.5)
     T.curve("RoseStem", [m @ V(p) for p in ((0, 0, 0.012), (0.002, 0, 0.08), (0.006, 0.0, 0.16), (0.014, 0, 0.2))], 0.0018, green, COL, resolution=2)
     shape("RoseLeaves", [[m @ V(p) for p in f] for f in (((0.006, 0, 0.15), (0.03, 0.012, 0.165), (0.052, 0.004, 0.16), (0.03, -0.01, 0.158)), ((0.005, 0, 0.14), (-0.018, 0.012, 0.157), (-0.04, 0.0, 0.15), (-0.018, -0.012, 0.148)))], green, COL)
@@ -728,6 +741,40 @@ def service_alcove(sc, e):
         blocks("AlcoveWindowBars", [(a - 0.05, a, d - 0.1, d, 0.95, 2.5), (b, b + 0.05, d - 0.1, d, 0.95, 2.5), (a, b, d - 0.1, d, 1.68, 1.72), ((a + b) / 2 - 0.02, (a + b) / 2 + 0.02, d - 0.1, d, 0.95, 2.5)], dark, m, COL)
 
 
+def shops(sc, e, m, L, b, bays):
+    """Shopfronts at the back of the arcade: glazed fronts with a round-headed light, stone piers, ribs overhead and strings of bulbs."""
+    wood, stone, lit = sc.mat(e["shade"]), sc.mat(e["stone"]), e.get("lamps")
+    frame, dark, warm, piers, arch = [], [], [], [], []
+    for i in range(bays):
+        c = b * (i + 0.5) - L / 2
+        a0, a1, r = c - 0.85, c + 0.85, 0.85
+        frame += [(a0 - 0.08, a1 + 0.08, 2.46, 2.6, 0, 0.55), (a0 - 0.08, a0, 2.46, 2.6, 0.55, 2.1), (a1, a1 + 0.08, 2.46, 2.6, 0.55, 2.1), (a0 - 0.12, a1 + 0.12, 2.42, 2.6, 2.1, 2.3)]
+        frame += [(x - 0.018, x + 0.018, 2.5, 2.58, 0.55, 2.1) for x in (c - 0.42, c, c + 0.42)] + [(a0, a1, 2.5, 2.58, 1.62, 1.66)]
+        (warm if lit and i % 4 != 2 else dark).extend([[V((a0, 2.57, 0.55)), V((a1, 2.57, 0.55)), V((a1, 2.57, 2.1)), V((a0, 2.57, 2.1))], [V((c + r * math.cos(PI * k / 20), 2.57, 2.3 + r * math.sin(PI * k / 20))) for k in range(21)]])
+        for r0, r1, y, to in ((r, r + 0.2, 2.44, piers), (r - 0.05, r, 2.5, arch)):  # stone arch and the wooden rim inside it
+            for k in range(20):
+                p = [V((c + q * math.cos(PI * t / 20), y, 2.3 + q * math.sin(PI * t / 20))) for q, t in ((r0, k), (r1, k), (r1, k + 1), (r0, k + 1))]
+                to += [p[::-1], [p[1], p[2], p[2] + V((0, 0.2, 0)), p[1] + V((0, 0.2, 0))], [p[3], p[0], p[0] + V((0, 0.2, 0)), p[3] + V((0, 0.2, 0))]]
+        for t in (0.25, 0.5, 0.75):
+            q = V((math.cos(PI * t), 0, math.sin(PI * t)))
+            tubes("ShopFan", [([(c, 2.3), (c + r * q.x, 2.3 + r * q.z)], 0.014)], wood, m @ MOVE((0, 2.54, 0)), 6)
+    blocks("ShopFrame", frame, wood, m, COL, 0.008)
+    for name, polys, mat in (("ShopGlass", dark, wood), ("ShopLit", warm, sc.mat(e["shoplight"]) if lit else wood), ("ShopArch", piers, stone), ("ShopRim", arch, wood)):
+        if polys:
+            shape(name, [[m @ p for p in f] for f in polys], mat, COL)
+    ribs = [(b * i - L / 2 - 0.18, b * i - L / 2 + 0.18, 0.2, 2.6, 3.42, 3.7) for i in range(bays + 1)]
+    blocks("ArcadeRibs", ribs + [(x0, x1, 2.4, 2.6, 0, 3.42) for x0, x1, *_ in ribs] + [(x0 - 0.05, x1 + 0.05, 2.35, 2.6, 3.0, 3.1) for x0, x1, *_ in ribs], stone, m, COL, 0.015)
+    if lit:
+        spots, wire = [], []
+        for i in range(bays):
+            sag = lambda t: V((b * (i + t) - L / 2, -0.42, 3.5 - 1.3 * t * (1 - t)))
+            wire.append([m @ sag(k / 12) for k in range(13)])
+            spots += [m @ MOVE(sag((k + 0.5) / 7) - V((0, 0, 0.05))) for k in range(7)]
+        for w in wire:
+            T.curve("BulbWire", w, 0.006, wood, COL, resolution=1)
+        copies(sc, ("StringBulb",), lambda: lathe("StringBulb", [(0.034 * math.sin(PI * k / 8), -0.04 * math.cos(PI * k / 8)) for k in range(9)], sc.mat(e["globe"]), Matrix(), "Lights", 12), spots, "Lights")
+
+
 @part
 def arcade_street(sc, e):
     """What the windows look out on: a pale stone arcade with round columns, facades with tall windows, and paving."""
@@ -751,7 +798,7 @@ def arcade_street(sc, e):
         blocks("FacadeTrim", trim, stone, m, COL, 0.02)
         blocks("FacadeWindow", recess, dark, m, COL)
         blocks("ArcadeBack", [(-L / 2, L / 2, 2.6, 2.7, 0, 3.8), (-L / 2, L / 2, 0.3, 2.7, 3.7, 3.8)], stone, m, COL)
-        blocks("ArcadeShops", [(b * i - L / 2 + 0.5, b * i - L / 2 + 2.1, 2.5, 2.62, 0, 2.7) for i in range(bays)], dark, m, COL, 0.02)
+        shops(sc, e, m, L, b, bays)
         if e.get("lamps"):
             for i in range(bays):
                 p = m @ V((b * (i + 0.5) - L / 2, 1.2, 3.0))
