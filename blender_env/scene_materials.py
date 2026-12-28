@@ -87,11 +87,16 @@ def bump(n, l, b, height, strength, dist):
 TEX = Path(os.environ.get("BLENDER_ASSET_CACHE", Path.home() / ".cache" / "blender_rl_assets")) / "textures"
 
 
+def picture(name, kind):
+    """File of a downloaded texture, whichever resolution is there."""
+    return str(next(p for p in (TEX / name / f"{kind}_{r}.jpg" for r in ("2k", "4k")) if p.exists() or p.name.endswith("4k.jpg")))
+
+
 def scan(n, l, name, tile, kind="diff"):
     """Scanned texture projected from all sides, one repeat every `tile` metres; returns its colour socket."""
     tc, mp, im = n.new("ShaderNodeTexCoord"), n.new("ShaderNodeMapping"), n.new("ShaderNodeTexImage")
     mp.inputs["Scale"].default_value = (1 / tile,) * 3
-    im.image = bpy.data.images.load(str(TEX / name / f"{kind}_2k.jpg"), check_existing=True)
+    im.image = bpy.data.images.load(picture(name, kind), check_existing=True)
     if kind != "diff":
         im.image.colorspace_settings.name = "Non-Color"
     im.projection, im.projection_blend = "BOX", 0.3
@@ -334,13 +339,15 @@ def wood(color, wear=0.0, stretch=(1.2, 22, 22)):
     return build
 
 
-def timber(name, tile, tint, wear=0.5):
-    """Scanned planks as single pieces of timber: grain along the object's x axis, every piece cut from another spot of the scan."""
+def timber(name, tile, tint, wear=0.5, sideways=False, relief=0.7, shine=1.0):
+    """Scanned planks as single pieces of timber: grain along the object's x axis, every piece cut from another spot of the scan.
+
+    `sideways` is for scans whose grain runs across the picture; `shine` multiplies the roughness."""
     def build(n, l, b):
         tc, sep, xy, mp, geo, shift = (n.new(k) for k in ("ShaderNodeTexCoord", "ShaderNodeSeparateXYZ", "ShaderNodeCombineXYZ", "ShaderNodeMapping", "ShaderNodeNewGeometry", "ShaderNodeVectorMath"))
         l.new(tc.outputs["Object"], sep.inputs[0])
-        l.new(times(n, l, sep.outputs["Y"], sep.outputs["Z"], "ADD"), xy.inputs[0])  # flat faces change in only one of the two
-        l.new(sep.outputs["X"], xy.inputs[1])
+        l.new(times(n, l, sep.outputs["Y"], sep.outputs["Z"], "ADD"), xy.inputs[int(sideways)])  # flat faces change in only one of the two
+        l.new(sep.outputs["X"], xy.inputs[int(not sideways)])
         shift.operation, shift.inputs[1].default_value = "MULTIPLY", (7.31, 13.7, 0)
         l.new(geo.outputs["Random Per Island"], shift.inputs[0])
         mp.inputs["Scale"].default_value = (1 / tile,) * 3
@@ -349,7 +356,7 @@ def timber(name, tile, tint, wear=0.5):
 
         def tex(kind):
             im = n.new("ShaderNodeTexImage")
-            im.image = bpy.data.images.load(str(TEX / name / f"{kind}_2k.jpg"), check_existing=True)
+            im.image = bpy.data.images.load(picture(name, kind), check_existing=True)
             if kind != "diff":
                 im.image.colorspace_settings.name = "Non-Color"
             l.new(mp.outputs[0], im.inputs[0])
@@ -358,9 +365,120 @@ def timber(name, tile, tint, wear=0.5):
         c = times(n, l, times(n, l, tex("diff"), tint), islands(n, l, 0.72, 1.22))
         dirt, _ = noise_ramp(n, l, 1.1, [(0.32, (0.5, 0.47, 0.43)), (0.52, (0.97, 0.97, 0.97)), (0.7, (1.2, 1.17, 1.1))], 12, 0.75)
         l.new(times(n, l, c, dirt.outputs[0], fac=wear), b.inputs["Base Color"])
-        l.new(tex("rough"), b.inputs["Roughness"])
-        bump(n, l, b, tex("disp"), 0.7, 0.004)
+        l.new(times(n, l, tex("rough"), (shine,) * 3), b.inputs["Roughness"])
+        bump(n, l, b, tex("disp"), relief, 0.004)
     return build
+
+
+def creases(n, l, reach):
+    """1 on open surfaces, falling to 0 in corners and carving."""
+    ao, rp = n.new("ShaderNodeAmbientOcclusion"), n.new("ShaderNodeMapRange")
+    ao.samples, ao.inputs["Distance"].default_value = 8, reach
+    l.new(ao.outputs["AO"], rp.inputs[0])
+    rp.inputs["From Min"].default_value, rp.inputs["From Max"].default_value = 0.35, 0.85
+    return rp.outputs[0]
+
+
+def aged_paint(color, dirt, reach=0.05, texture=None):
+    """Old paint on cast iron or plaster: dirt gathers in the carving, with faint stains and brush marks."""
+    def build(n, l, b):
+        stain, _ = noise_ramp(n, l, 1.7, [(0.3, (0.68, 0.64, 0.57)), (0.5, (0.96, 0.95, 0.93)), (0.75, (1.14, 1.13, 1.12))], 12, 0.74)
+        fine, tx = noise_ramp(n, l, 38, [(0.3, (0.84, 0.82, 0.79)), (0.6, (1.05, 1.05, 1.05))], 6, 0.6)
+        c = times(n, l, times(n, l, color, stain.outputs[0]), fine.outputs[0])
+        m = n.new("ShaderNodeMixRGB")
+        l.new(creases(n, l, reach), m.inputs[0])
+        l.new(times(n, l, c, dirt), m.inputs[1])
+        l.new(c, m.inputs[2])
+        l.new(m.outputs[0], b.inputs["Base Color"])
+        bump(n, l, b, scan(n, l, texture, 1.4, "disp") if texture else tx.outputs[0], 0.35, 0.004)
+    return build
+
+
+def marble(color, vein, slab):
+    """Polished slabs of `slab` metres with soft veins; every slab is cut from another block."""
+    def build(n, l, b):
+        tc, sc, fl, wn = n.new("ShaderNodeTexCoord"), n.new("ShaderNodeVectorMath"), n.new("ShaderNodeVectorMath"), n.new("ShaderNodeTexWhiteNoise")
+        sc.operation, sc.inputs[3].default_value, fl.operation, wn.noise_dimensions = "SCALE", 1 / slab, "FLOOR", "2D"
+        l.new(tc.outputs["Object"], sc.inputs[0])
+        l.new(sc.outputs[0], fl.inputs[0])
+        l.new(fl.outputs[0], wn.inputs[0])
+        off = n.new("ShaderNodeVectorMath")
+        off.operation, off.inputs[1].default_value = "MULTIPLY_ADD", (17, 23, 11)
+        l.new(wn.outputs["Color"], off.inputs[0])
+        l.new(tc.outputs["Object"], off.inputs[2])
+
+        def veins(scale, warp, width):
+            tx = n.new("ShaderNodeTexNoise")
+            for k, x in (("Scale", scale), ("Detail", 9), ("Roughness", 0.58), ("Distortion", warp)):
+                tx.inputs[k].default_value = x
+            l.new(off.outputs[0], tx.inputs["Vector"])
+            d, r = n.new("ShaderNodeMath"), n.new("ShaderNodeMapRange")
+            d.operation, d.inputs[1].default_value = "SUBTRACT", 0.5
+            a = n.new("ShaderNodeMath")
+            a.operation = "ABSOLUTE"
+            l.new(tx.outputs[0], d.inputs[0])
+            l.new(d.outputs[0], a.inputs[0])
+            l.new(a.outputs[0], r.inputs[0])
+            r.inputs["From Max"].default_value, r.interpolation_type = width, "SMOOTHSTEP"
+            return r.outputs[0]
+        m1, m2 = n.new("ShaderNodeMixRGB"), n.new("ShaderNodeMixRGB")
+        l.new(veins(1.6, 1.2, 0.035), m1.inputs[0])
+        m1.inputs[1].default_value, m1.inputs[2].default_value = (*(0.55 * v + 0.45 * c for v, c in zip(vein, color)), 1), (*color, 1)
+        l.new(veins(0.7, 0.8, 0.2), m2.inputs[0])
+        m2.inputs[1].default_value = (*(0.3 * v + 0.7 * c for v, c in zip(vein, color)), 1)
+        l.new(m1.outputs[0], m2.inputs[2])
+        shade = n.new("ShaderNodeMapRange")
+        l.new(wn.outputs["Value"], shade.inputs[0])
+        shade.inputs["To Min"].default_value, shade.inputs["To Max"].default_value = 0.86, 1.05
+        br = n.new("ShaderNodeTexBrick")  # joints
+        br.offset = 0.0
+        for k, x in (("Scale", 1.0), ("Mortar Size", 0.0016), ("Mortar Smooth", 0.2), ("Brick Width", slab), ("Row Height", slab)):
+            br.inputs[k].default_value = x
+        br.inputs["Color1"].default_value = br.inputs["Color2"].default_value = (1, 1, 1, 1)
+        br.inputs["Mortar"].default_value = (0.35, 0.32, 0.28, 1)
+        l.new(tc.outputs["Object"], br.inputs["Vector"])
+        worn_, _ = noise_ramp(n, l, 0.9, [(0.3, (0.88, 0.86, 0.83)), (0.65, (1, 1, 1))], 8, 0.65)
+        l.new(times(n, l, times(n, l, times(n, l, m2.outputs[0], shade.outputs[0]), br.outputs["Color"]), worn_.outputs[0]), b.inputs["Base Color"])
+        r, _ = noise_ramp(n, l, 1.3, [(0.3, (0.08,) * 3), (0.7, (0.26,) * 3)], 9, 0.7)
+        l.new(r.outputs[0], b.inputs["Roughness"])
+    return build
+
+
+def bindings(n, l, b):
+    """Leather and cloth book covers; reads the face attributes `tone`, `gilt` and `cloth` of the book meshes."""
+    tone, info, hsv = n.new("ShaderNodeAttribute"), n.new("ShaderNodeObjectInfo"), n.new("ShaderNodeHueSaturation")
+    tone.attribute_name = "tone"
+    vary, light = n.new("ShaderNodeMapRange"), n.new("ShaderNodeMapRange")
+    for x, lo, hi in ((vary, 0.485, 0.515), (light, 0.75, 1.35)):
+        l.new(info.outputs["Random"], x.inputs[0])
+        x.inputs["To Min"].default_value, x.inputs["To Max"].default_value = lo, hi
+    l.new(vary.outputs[0], hsv.inputs["Hue"])
+    l.new(light.outputs[0], hsv.inputs["Value"])
+    l.new(tone.outputs["Color"], hsv.inputs["Color"])
+    mix, grey, cloth, gilt = n.new("ShaderNodeMixRGB"), [], attribute(n, "cloth"), attribute(n, "gilt")
+    for name, tile, gain in (("brown_leather", 0.5, 6.0), ("book_pattern", 0.35, 5.0)):
+        bw = n.new("ShaderNodeRGBToBW")
+        l.new(scan(n, l, name, tile), bw.inputs[0])
+        k = n.new("ShaderNodeMath")
+        k.operation, k.inputs[1].default_value = "MULTIPLY_ADD", gain
+        k.inputs[2].default_value = 0.35
+        l.new(bw.outputs[0], k.inputs[0])
+        grey.append(k.outputs[0])
+    l.new(cloth, mix.inputs[0])
+    l.new(grey[0], mix.inputs[1])
+    l.new(grey[1], mix.inputs[2])
+    rubbed, _ = noise_ramp(n, l, 14, [(0.35, (0.7, 0.68, 0.66)), (0.6, (1, 1, 1)), (0.78, (1.5, 1.4, 1.25))], 8, 0.7)
+    c, g = times(n, l, times(n, l, hsv.outputs[0], mix.outputs[0]), rubbed.outputs[0]), n.new("ShaderNodeMixRGB")
+    l.new(gilt, g.inputs[0])
+    l.new(c, g.inputs[1])
+    g.inputs[2].default_value = (0.75, 0.5, 0.2, 1)
+    l.new(g.outputs[0], b.inputs["Base Color"])
+    l.new(gilt, b.inputs["Metallic"])
+    r = n.new("ShaderNodeMapRange")
+    l.new(cloth, r.inputs[0])
+    r.inputs["To Min"].default_value, r.inputs["To Max"].default_value = 0.42, 0.8
+    l.new(r.outputs[0], b.inputs["Roughness"])
+    bump(n, l, b, mix.outputs[0], 0.25, 0.002)
 
 
 def hammered(scale):

@@ -39,6 +39,8 @@ def fetch(item: str) -> list[str]:
     res, model, name = res or "2k", item.startswith("model/"), item.removeprefix("model/")
     files = json.loads(get(f"https://api.polyhaven.com/files/{name}"))
     if not model:
+        if "Diffuse" not in files:  # materials that come in several colours
+            files["Diffuse"] = files["col1"]
         return [save(files[key][res]["jpg"], CACHE / "textures" / name / f"{short}_{res}.jpg") for key, short in MAPS.items()]
     main, folder = files["gltf"][res]["gltf"], CACHE / "models" / name
     done = [save(main, folder / f"{name}.gltf")]

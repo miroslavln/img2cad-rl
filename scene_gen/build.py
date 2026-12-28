@@ -1,9 +1,9 @@
 """Build, render and label one scene from a spec. Runs inside Blender:
 
-    blender -b --factory-startup -P scene_gen/build.py -- SPEC.json OUT_DIR [--samples 48] [--save-blend]
+    blender -b --factory-startup -P scene_gen/build.py -- SPEC.json OUT_DIR [--samples 48] [--save-blend] [--draft]
 
 Writes `image.png`, `segments.png` (element index per pixel, 0 = background) and `labels.json` (what each element is and how
-much of the picture it covers). Prints `REJECT <reason>` and writes no image if the view is not worth keeping.
+much of the picture it covers); `--draft` leaves the last two out, which is much faster in crowded scenes. Prints `REJECT <reason>` and writes no image if the view is not worth keeping.
 """
 
 import argparse
@@ -79,6 +79,7 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--samples", type=int, default=48)
     ap.add_argument("--save-blend", action="store_true")
+    ap.add_argument("--draft", action="store_true")
     a = ap.parse_args(sys.argv[sys.argv.index("--") + 1 :])
     out, t0 = Path(a.out).resolve(), time.time()
     spec = json.loads(Path(a.spec).read_text(encoding="utf-8"))
@@ -89,7 +90,7 @@ def main():
     b = Scene(spec)
     cam = b.build()
     bpy.context.view_layer.update()
-    seg, dist = look_through(cam, w, h, 4)
+    seg, dist = (np.zeros((h // 4, w // 4), np.uint8), np.full((h // 4, w // 4), np.inf, np.float32)) if a.draft else look_through(cam, w, h, 4)
     built = time.time() - t0
     share = {n: float((seg == i).mean()) for i, n in enumerate(b.names)}
     reason = ENVS[spec["env"]].reject(share, float((dist < 1.3).mean())) if spec["env"] in ENVS else ""  # recipes from photos are always kept
@@ -125,6 +126,9 @@ def main():
         bpy.ops.wm.save_as_mainfile(filepath=str(out / "scene.blend"), compress=True)
     sc.render.filepath = str(out / "image.png")
     bpy.ops.render.render(write_still=True)
+    if a.draft:
+        print(f"DONE draft {time.time() - t0:.1f}s, {len(bpy.data.objects)} objects", flush=True)
+        return
     labels = []
     for i, name in enumerate(b.names):
         ys, xs = np.where(seg == i)
