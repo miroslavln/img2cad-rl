@@ -53,6 +53,7 @@ KINDS = {  # material kind -> texture builder for its settings
     "pool_tile": lambda q: MT.pool_tile(tuple(q["color"])),
     "wood": lambda q: MT.wood(tuple(q["color"]), q.get("wear", 0.0)),
     "timber": lambda q: MT.timber(q["texture"], q["tile"], tuple(q["tint"]), q.get("wear", 0.5)),
+    "hammered": lambda q: MT.hammered(q.get("scale", 16.0)),
     "canvas": lambda q: MT.canvas(tuple(q["color"])),
     "boards": lambda q: MT.boards(tuple(q["color"]), q.get("fade", 0.6)),
     "blades": lambda q: MT.blades(tuple(q["color"])),

@@ -29,7 +29,7 @@ def look_through(cam_ob, width, height, step):
     verts, tris, owner, n = [], [], [], 0
     to_cam, ahead = Matrix.Translation(-cam_ob.location), cam_ob.rotation_euler.to_matrix() @ V((0, 0, -1))
     for o in bpy.context.scene.objects:  # one search tree for the whole scene: Scene.ray_cast slows down with every object
-        if o.type not in ("MESH", "CURVE"):
+        if o.type not in ("MESH", "CURVE") or o.get("see_through"):
             continue
         if max((to_cam @ (o.matrix_world @ V(c))).dot(ahead) for c in o.bound_box) < 0:  # wholly behind the viewer
             continue

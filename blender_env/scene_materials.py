@@ -363,6 +363,16 @@ def timber(name, tile, tint, wear=0.5):
     return build
 
 
+def hammered(scale):
+    """Metal with a small dimpled pattern."""
+    def build(n, l, b):
+        tc, vo = n.new("ShaderNodeTexCoord"), n.new("ShaderNodeTexVoronoi")
+        vo.feature, vo.inputs["Scale"].default_value = "SMOOTH_F1", scale
+        l.new(tc.outputs["Object"], vo.inputs["Vector"])
+        bump(n, l, b, vo.outputs["Distance"], 0.8, 0.012)
+    return build
+
+
 def straw(color):
     def build(n, l, b):
         l.new(times(n, l, color, islands(n, l, 0.4, 1.4)), b.inputs["Base Color"])
