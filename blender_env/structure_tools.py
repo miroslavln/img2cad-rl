@@ -249,6 +249,11 @@ def rib(arch: Arch, profile: Sequence[tuple[float, float]], mat, col="Structure"
 
 
 # ---------------------------------------------------------------- rock
+def vector_noise(q: Vector) -> Vector:
+    """Repeatable stand-in for `mathutils.noise.noise_vector`, whose values change from one Blender run to the next."""
+    return Vector((noise.noise(q), noise.noise(q + Vector((31.4, 7.7, 12.9))), noise.noise(q + Vector((5.3, 41.1, 23.6)))))
+
+
 def _facets(q: Vector, tilt: float) -> tuple[float, float]:
     """Broken-rock pattern: every Voronoi cell is a flat face with its own slant and depth. Returns (height, crack 0..1)."""
     d, pts = noise.voronoi(q)
@@ -261,7 +266,7 @@ def _facets(q: Vector, tilt: float) -> tuple[float, float]:
 def rock_relief(p: Vector, scale: float, amp: float, seed: float = 0.0, strata: float = 0.0) -> tuple[float, float]:
     """Displacement and exposure (0 deep in a crack, 1 on an open face) of fractured rock; `strata` adds level beds."""
     q = p / scale + Vector((seed, seed * 1.7, seed * 0.3))
-    warp = q + noise.noise_vector(q * 1.1) * 0.22 + noise.noise_vector(q * 5) * 0.05
+    warp = q + vector_noise(q * 1.1) * 0.3 + vector_noise(q * 5) * 0.07
     big, c1 = _facets(Vector((warp.x, warp.y, warp.z * 0.62)), 1.25)
     small, c2 = _facets(Vector((warp.x * 2.9, warp.y * 2.9, warp.z * 2.1 + 5)), 1.1)
     h = 0.6 * noise.fractal(q * 0.55, 1.0, 2.0, 3) + 0.62 * big + 0.2 * small - 0.16 * (1 - c1) ** 2 - 0.04 * (1 - c2) ** 2

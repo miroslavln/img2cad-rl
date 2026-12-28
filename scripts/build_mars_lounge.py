@@ -9,7 +9,6 @@ First run: python scripts/fetch_polyhaven_textures.py rock_face_03 rusty_metal_0
 import argparse
 import importlib.util
 import math
-import os
 import random
 import sys
 import time
@@ -19,9 +18,20 @@ import bpy
 from mathutils import Vector, noise
 
 ROOT = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("structure_tools", ROOT / "blender_env" / "structure_tools.py")
-T = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(T)
+
+
+def load(name):  # by path: importing the `blender_env` package would pull in non-Blender dependencies
+    spec = importlib.util.spec_from_file_location(name, ROOT / "blender_env" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+T = load("structure_tools")
+mats = load("scene_materials")
+material, grain, glow, leafy, rock_look, scanned, terrazzo, worn = (
+    getattr(mats, k) for k in ("material", "grain", "glow", "leafy", "rock_look", "scanned", "terrazzo", "worn")
+)
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--out", default="outputs/mars_lounge")
@@ -42,205 +52,6 @@ cam_ob = cam.create()
 
 
 # ================================================================ materials
-def material(name, color, rough=0.5, metal=0.0, build=None, haze=0.0):
-    """Principled material; `build(nodes, links, bsdf)` adds texture; `haze` is the distance over which it fades into dust."""
-    m = bpy.data.materials.new(name)
-    m.use_nodes = True
-    n, l = m.node_tree.nodes, m.node_tree.links
-    b = next(x for x in n if x.type == "BSDF_PRINCIPLED")
-    o = next(x for x in n if x.type == "OUTPUT_MATERIAL")
-    b.inputs["Base Color"].default_value = (*color, 1)
-    b.inputs["Roughness"].default_value = rough
-    b.inputs["Metallic"].default_value = metal
-    if build:
-        build(n, l, b)
-    if haze:
-        cd, em, mix = n.new("ShaderNodeCameraData"), n.new("ShaderNodeEmission"), n.new("ShaderNodeMixShader")
-        k = n.new("ShaderNodeMath")
-        k.operation, k.inputs[1].default_value = "MULTIPLY", -1 / haze
-        e = n.new("ShaderNodeMath")
-        e.operation, e.inputs[0].default_value = "POWER", math.e
-        s = n.new("ShaderNodeMath")
-        s.operation, s.inputs[0].default_value = "SUBTRACT", 1.0
-        geo, sep, low = n.new("ShaderNodeNewGeometry"), n.new("ShaderNodeSeparateXYZ"), n.new("ShaderNodeMapRange")
-        dust, dn, thick = n.new("ShaderNodeTexNoise"), n.new("ShaderNodeMapRange"), n.new("ShaderNodeMath")
-        dust.inputs["Scale"].default_value, dust.inputs["Detail"].default_value = 0.012, 6
-        low.interpolation_type = "SMOOTHSTEP"  # dust hangs in the low ground
-        for key, val in (("From Min", -5.0), ("From Max", 22.0), ("To Min", 1.0), ("To Max", 0.0)):
-            low.inputs[key].default_value = val
-        for key, val in (("From Min", 0.35), ("From Max", 0.7), ("To Min", 0.55), ("To Max", 2.6)):
-            dn.inputs[key].default_value = val
-        l.new(geo.outputs["Position"], sep.inputs[0])
-        l.new(sep.outputs["Z"], low.inputs[0])
-        l.new(geo.outputs["Position"], dust.inputs["Vector"])
-        l.new(dust.outputs[0], dn.inputs[0])
-        thick.operation = "MULTIPLY_ADD"
-        l.new(low.outputs[0], thick.inputs[0])
-        l.new(dn.outputs[0], thick.inputs[1])
-        thick.inputs[2].default_value = 0.62
-        dist = n.new("ShaderNodeMath")
-        dist.operation = "MULTIPLY"
-        l.new(cd.outputs["View Distance"], dist.inputs[0])
-        l.new(thick.outputs[0], dist.inputs[1])
-        l.new(dist.outputs[0], k.inputs[0])
-        l.new(k.outputs[0], e.inputs[1])
-        l.new(e.outputs[0], s.inputs[1])
-        em.inputs["Color"].default_value, em.inputs["Strength"].default_value = (0.9, 0.47, 0.165, 1), 1.05
-        l.new(s.outputs[0], mix.inputs[0])
-        l.new(b.outputs[0], mix.inputs[1])
-        l.new(em.outputs[0], mix.inputs[2])
-        l.new(mix.outputs[0], o.inputs["Surface"])
-    return m
-
-
-def noise_ramp(n, l, scale, stops, detail=8.0, rough=0.6, coord="Object", stretch=(1, 1, 1)):
-    tc, mp = n.new("ShaderNodeTexCoord"), n.new("ShaderNodeMapping")
-    mp.inputs["Scale"].default_value = stretch
-    tx, rp = n.new("ShaderNodeTexNoise"), n.new("ShaderNodeValToRGB")
-    tx.inputs["Scale"].default_value, tx.inputs["Detail"].default_value, tx.inputs["Roughness"].default_value = scale, detail, rough
-    l.new(tc.outputs[coord], mp.inputs[0])
-    l.new(mp.outputs[0], tx.inputs["Vector"])
-    l.new(tx.outputs["Fac"] if "Fac" in tx.outputs else tx.outputs[0], rp.inputs[0])
-    e = rp.color_ramp.elements
-    while len(e) < len(stops):
-        e.new(0.5)
-    for x, (p, c) in zip(e, stops):
-        x.position, x.color = p, (*c, 1)
-    return rp, tx
-
-
-def bump(n, l, b, height, strength, dist):
-    x = n.new("ShaderNodeBump")
-    x.inputs["Strength"].default_value, x.inputs["Distance"].default_value = strength, dist
-    l.new(height, x.inputs["Height"])
-    l.new(x.outputs[0], b.inputs["Normal"])
-
-
-TEX = Path(os.environ.get("BLENDER_ASSET_CACHE", Path.home() / ".cache" / "blender_rl_assets")) / "textures"
-
-
-def scan(n, l, name, tile, kind="diff"):
-    """Scanned texture projected from all sides, one repeat every `tile` metres; returns its colour socket."""
-    tc, mp, im = n.new("ShaderNodeTexCoord"), n.new("ShaderNodeMapping"), n.new("ShaderNodeTexImage")
-    mp.inputs["Scale"].default_value = (1 / tile,) * 3
-    im.image = bpy.data.images.load(str(TEX / name / f"{kind}_2k.jpg"), check_existing=True)
-    if kind != "diff":
-        im.image.colorspace_settings.name = "Non-Color"
-    im.projection, im.projection_blend = "BOX", 0.3
-    l.new(tc.outputs["Object"], mp.inputs[0])
-    l.new(mp.outputs[0], im.inputs[0])
-    return im.outputs["Color"]
-
-
-def times(n, l, a, b, kind="MULTIPLY", fac=1.0):
-    """Mix two colours; either may be a socket or a plain colour."""
-    m = n.new("ShaderNodeMixRGB")
-    m.blend_type, m.inputs[0].default_value = kind, fac
-    for i, x in ((1, a), (2, b)):
-        if isinstance(x, tuple):
-            m.inputs[i].default_value = (*x, 1)
-        else:
-            l.new(x, m.inputs[i])
-    return m.outputs[0]
-
-
-def scanned(name, tile, tint, depth, strength=1.0, after=None):
-    def build(n, l, b):
-        c = times(n, l, scan(n, l, name, tile), tint)
-        l.new(after(n, l, c) if after else c, b.inputs["Base Color"])
-        l.new(scan(n, l, name, tile, "rough"), b.inputs["Roughness"])
-        bump(n, l, b, scan(n, l, name, tile, "disp"), strength, depth)
-    return build
-
-
-def rock_look(tint, tile, cracks=True):
-    def shade(n, l, c):
-        patch, _ = noise_ramp(n, l, 0.45, [(0.3, (0.5, 0.42, 0.4)), (0.52, (0.95, 0.92, 0.9)), (0.72, (1.4, 1.3, 1.2))], 9, 0.65)
-        c = times(n, l, c, patch.outputs[0])
-        if cracks:  # darkest where `rock_sheet` marked the geometry as a crack
-            at, rp = n.new("ShaderNodeAttribute"), n.new("ShaderNodeValToRGB")
-            at.attribute_name = "exposure"
-            e = rp.color_ramp.elements
-            e[0].position, e[0].color, e[1].position, e[1].color = 0.15, (0.12, 0.1, 0.1, 1), 0.75, (1, 1, 1, 1)
-            l.new(at.outputs["Fac"], rp.inputs[0])
-            c = times(n, l, c, rp.outputs[0])
-        return c
-    return scanned("rock_face_03", tile, tint, 0.16, 1.0, shade)
-
-
-def worn(paint, rust, tile=1.1):
-    """Scanned chipped metal: its rust is far more saturated than its white paint, which gives the mask for recolouring."""
-    def build(n, l, b):
-        raw = scan(n, l, "rusty_metal_02", tile)
-        hsv, mask, bw = n.new("ShaderNodeSeparateColor"), n.new("ShaderNodeMapRange"), n.new("ShaderNodeRGBToBW")
-        hsv.mode = "HSV"
-        l.new(raw, hsv.inputs[0])
-        l.new(hsv.outputs[1], mask.inputs[0])
-        mask.inputs["From Min"].default_value, mask.inputs["From Max"].default_value = 0.62, 0.95
-        l.new(raw, bw.inputs[0])
-        grime, _ = noise_ramp(n, l, 1.1, [(0.3, (0.35, 0.3, 0.27)), (0.62, (1, 1, 1))], 10, 0.7)
-        m = n.new("ShaderNodeMixRGB")
-        l.new(mask.outputs[0], m.inputs[0])
-        l.new(times(n, l, times(n, l, bw.outputs[0], tuple(c * 1.9 for c in paint)), grime.outputs[0]), m.inputs[1])
-        l.new(times(n, l, raw, tuple(c * 2.2 for c in rust)), m.inputs[2])
-        l.new(m.outputs[0], b.inputs["Base Color"])
-        rr = n.new("ShaderNodeMapRange")
-        rr.inputs["To Min"].default_value, rr.inputs["To Max"].default_value = 0.42, 0.88
-        l.new(mask.outputs[0], rr.inputs[0])
-        l.new(rr.outputs[0], b.inputs["Roughness"])
-        bump(n, l, b, scan(n, l, "rusty_metal_02", tile, "disp"), 0.5, 0.012)
-    return build
-
-
-def terrazzo(n, l, b):
-    tc, vo, rp = n.new("ShaderNodeTexCoord"), n.new("ShaderNodeTexVoronoi"), n.new("ShaderNodeValToRGB")
-    vo.inputs["Scale"].default_value = 26
-    l.new(tc.outputs["Object"], vo.inputs["Vector"])
-    e = rp.color_ramp.elements
-    e[0].position, e[0].color, e[1].position, e[1].color = 0.14, (0.3, 0.24, 0.19, 1), 0.2, (0.036, 0.033, 0.032, 1)
-    l.new(vo.outputs["Distance"], rp.inputs[0])
-    br = n.new("ShaderNodeTexBrick")  # large slabs with thin joints
-    br.offset = 0.0
-    for k, x in (("Scale", 1.0), ("Mortar Size", 0.006), ("Brick Width", 3.0), ("Row Height", 3.0)):
-        br.inputs[k].default_value = x
-    br.inputs["Color1"].default_value = br.inputs["Color2"].default_value = (1, 1, 1, 1)
-    br.inputs["Mortar"].default_value = (0.1, 0.1, 0.1, 1)
-    mp = n.new("ShaderNodeMapping")
-    mp.inputs["Rotation"].default_value = (0, 0, 0.5)
-    l.new(tc.outputs["Object"], mp.inputs[0])
-    l.new(mp.outputs[0], br.inputs["Vector"])
-    mx = n.new("ShaderNodeMixRGB")
-    mx.blend_type, mx.inputs[0].default_value = "MULTIPLY", 1.0
-    l.new(rp.outputs[0], mx.inputs[1])
-    l.new(br.outputs["Color"], mx.inputs[2])
-    l.new(mx.outputs[0], b.inputs["Base Color"])
-    r, _ = noise_ramp(n, l, 0.8, [(0.3, (0.13,) * 3), (0.75, (0.34,) * 3)], 6)
-    l.new(r.outputs[0], b.inputs["Roughness"])
-
-
-def grain(scale, strength, dist):
-    def build(n, l, b):
-        _, tx = noise_ramp(n, l, scale, [(0, (0, 0, 0)), (1, (1, 1, 1))], 8, 0.6)
-        bump(n, l, b, tx.outputs[0], strength, dist)
-    return build
-
-
-def leafy(n, l, b):
-    info, rp = n.new("ShaderNodeObjectInfo"), n.new("ShaderNodeValToRGB")
-    e = rp.color_ramp.elements
-    e[0].color, e[1].color = (0.014, 0.05, 0.013, 1), (0.07, 0.15, 0.032, 1)
-    l.new(info.outputs["Random"], rp.inputs[0])
-    l.new(rp.outputs[0], b.inputs["Base Color"])
-    b.inputs["Transmission Weight"].default_value = 0.0
-    b.inputs["Subsurface Weight"].default_value = 0.0
-
-
-def glow(name, color, strength):
-    def build(n, l, b):
-        b.inputs["Emission Color"].default_value, b.inputs["Emission Strength"].default_value = (*color, 1), strength
-    return material(name, color, build=build)
-
-
 M = dict(
     rock=material("CaveRock", (0.3, 0.12, 0.06), 0.92, build=rock_look((0.66, 0.45, 0.44), 2.6)),
     cliff=material("MarsCliff", (0.4, 0.17, 0.08), 0.95, build=rock_look((2.0, 1.32, 0.95), 28, cracks=False), haze=800),
