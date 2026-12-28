@@ -726,10 +726,16 @@ def service_alcove(sc, e):
         blocks("StairRail", [(0, w, 0.65, 0.75, 1.95, 2.02), (0, w, 0.62, 0.78, 1.2, 1.35)], dark, m, COL, 0.012)
     if e.get("desk"):
         a, b = e["desk"]
-        blocks("HostDesk", [(a, b, -0.25, 0.35, 0, 1.0), (a - 0.03, b + 0.03, -0.3, 0.4, 1.68, 1.98)], dark, m, COL, 0.01)
-        blocks("HostScreen", [(a + 0.02, b - 0.02, -0.28, -0.25, 1.0, 1.66)], sc.mat(e["paper"]), m, COL, 0.004)
-        pts = [([(0.13 * math.cos(TAU * i / 40), 0.13 * math.sin(TAU * i / 40)) for i in range(41)], 0.004), ([(0.085 * math.cos(TAU * i / 40), 0.085 * math.sin(TAU * i / 40)) for i in range(41)], 0.006)]
-        tubes("HostCrest", pts, sc.mat(e["ink"]), m @ MOVE(((a + b) / 2, -0.282, 1.33)), 6, 0.3)
+        gold = sc.mat(e["ink"])
+        blocks("HostDesk", [(a, b, -0.25, 0.35, 0, 1.68), (a - 0.03, b + 0.03, -0.3, 0.4, 1.68, 1.72), (a + 0.02, b - 0.02, -0.24, 0.34, 1.72, 1.94), (a - 0.03, b + 0.03, -0.3, 0.4, 1.94, 1.98)], dark, m, COL, 0.008)
+        blocks("HostPanel", [(a + 0.05, b - 0.05, -0.265, -0.25, 0.12, 0.92)], dark, m, COL, 0.01)
+        lines = [(a + 0.09, b - 0.09, -0.268, -0.264, z, z + 0.005) for z in (0.17, 0.87)] + [(x, x + 0.005, -0.268, -0.264, 0.17, 0.875) for x in (a + 0.09, b - 0.095)]
+        blocks("HostInlay", lines + [(a + 0.04, b - 0.04, -0.243, -0.239, z, z + 0.006) for z in (1.75, 1.9)], gold, m, COL)
+        painted("HostSign", a + 0.04, b - 0.04, 1.02, 1.64, -0.256, sc.mat(e["sign"]), m)
+        moulding("HostSignFrame", a + 0.04, b - 0.04, 1.02, 1.64, -0.25, 0.028, gold, m, 0.022)
+        lathe("HostRail", [(0.012, 0), (0.012, b - a + 0.04)], gold, m @ MOVE((a - 0.02, -0.28, 2.03)) @ turn(PI / 2, "Y"), COL, 16)
+        for x in (a, (a + b) / 2, b):
+            lathe("RailPost", [(0.016, 0), (0.008, 0.01), (0.008, 0.04), (0.018, 0.05)], gold, m @ MOVE((x, -0.28, 1.98)), COL, 14)
     if e.get("curtain"):
         a, b = e["curtain"]
         n = 120

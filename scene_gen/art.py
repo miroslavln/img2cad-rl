@@ -351,6 +351,48 @@ def medal():
     p.finish("medal")
 
 
+def sign():
+    """Etched glass 78 x 64 cm for the reception: a rose in a gilt ring, a wreath of flowers, sprays in the corners."""
+    ground = (226, 222, 204)
+    p = Paint(78, 64, 22, ground, 21)
+    cut, low, high = (190, 184, 160), (164, 157, 132), (246, 243, 230)
+
+    def etched(draw):  # every shape three times: shadow, light edge, matt fill
+        for d, c in ((0.22, low), (-0.18, high), (0.0, cut)):
+            draw(d, c)
+    for q, c in ((1.6, low), (1.9, ground), (2.5, cut), (2.75, ground)):
+        p.poly([(q, q), (78 - q, q), (78 - q, 64 - q), (q, 64 - q)], c)
+    n = 22
+    for i in range(n):
+        a = TAU * i / n
+        x, y, along = 39 + 17.5 * math.cos(a), 32 + 17.5 * math.sin(a), a + PI / 2
+        for s, size in ((-0.75, 5.0), (0.75, 5.0), (0.0, 5.6)):
+            etched(lambda d, c: p.leaf(x + d, y + d, along + s, size, c, 0.42))
+    for i in range(n // 2):
+        a = TAU * (i + 0.25) / (n // 2)
+        x, y, r = 39 + 17.5 * math.cos(a), 32 + 17.5 * math.sin(a), 2.5 if i % 2 else 1.9
+        etched(lambda d, c: p.oval(x + d, y + d, r, r, c))
+        for q, c in ((0.78, high), (0.68, cut), (0.42, low), (0.34, high)):
+            p.oval(x, y, r * q, r * q, c)
+    for sx, cx in ((1, 6.5), (-1, 71.5)):  # corners
+        for sy, cy in ((1, 6.5), (-1, 57.5)):
+            for da in (-0.75, 0.0, 0.75):
+                etched(lambda d, c: p.leaf(cx + d, cy + d, math.atan2(sy, sx) + da, 5.2, c, 0.4))
+            etched(lambda d, c: p.oval(cx + d, cy + d, 1.7, 1.7, c))
+            p.oval(cx, cy, 0.9, 0.9, high)
+    for q, c in ((11.2, DEEP), (11.0, GOLD), (10.4, DEEP), (10.2, ground)):
+        p.oval(39, 32, q, q, c)
+    p.ribbon(smooth([(39, 33), (39.4, 37), (38.4, 41)], 6), 0.55, GOLD)
+    for a, y in ((0.35, 38.6), (PI - 0.35, 37)):
+        p.leaf(39, y, a - (0.7 if a < 1 else -0.7), 4.4, GOLD, 0.5)
+    for ring, (k, r, c) in enumerate(((6, 5.0, DEEP), (6, 4.7, GOLD), (5, 3.5, DEEP), (5, 3.2, LIGHT), (4, 2.1, DEEP), (4, 1.85, GOLD))):  # rose: petals turning inwards
+        for i in range(k):
+            a = TAU * i / k + (ring // 2) * 0.5
+            p.oval(39 + r * 0.5 * math.cos(a), 29 + r * 0.5 * math.sin(a), r * 0.56, r * 0.56, c)
+    p.ribbon(smooth([(38.2, 29.2), (39, 28.2), (39.9, 29), (39.2, 29.9)], 6), 0.3, DEEP)
+    p.finish("sign", 0.15)
+
+
 def spandrel_fill(p, inside, n, colour):
     g = p.rng
     for i in range(n * n):
@@ -455,7 +497,7 @@ def carpet():
     p.finish("carpet", 0.5)
 
 
-JOBS = {**{f"panel_{i}": (panel, i) for i in range(6)}, "frieze": (frieze,), "medal": (medal,), "ceiling": (ceiling,), "scrollwork": (scrollwork,), "carpet": (carpet,)}
+JOBS = {**{f"panel_{i}": (panel, i) for i in range(6)}, "frieze": (frieze,), "medal": (medal,), "sign": (sign,), "ceiling": (ceiling,), "scrollwork": (scrollwork,), "carpet": (carpet,)}
 
 
 def job(name):
