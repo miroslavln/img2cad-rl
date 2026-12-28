@@ -14,6 +14,7 @@ from pathlib import Path
 
 import bpy
 import numpy as np
+from mathutils import Matrix
 from mathutils import Vector as V
 from mathutils.bvhtree import BVHTree
 
@@ -26,8 +27,11 @@ def look_through(cam_ob, width, height, step):
     """Cast one ray per `step` pixels; returns the element index and distance seen by each."""
     deps = bpy.context.evaluated_depsgraph_get()
     verts, tris, owner, n = [], [], [], 0
+    to_cam, ahead = Matrix.Translation(-cam_ob.location), cam_ob.rotation_euler.to_matrix() @ V((0, 0, -1))
     for o in bpy.context.scene.objects:  # one search tree for the whole scene: Scene.ray_cast slows down with every object
         if o.type not in ("MESH", "CURVE"):
+            continue
+        if max((to_cam @ (o.matrix_world @ V(c))).dot(ahead) for c in o.bound_box) < 0:  # wholly behind the viewer
             continue
         ev = o.evaluated_get(deps)
         me = ev.to_mesh()
@@ -37,7 +41,7 @@ def look_through(cam_ob, width, height, step):
         me.loop_triangles.foreach_get("vertices", tr)
         m = np.array(o.matrix_world)
         verts.append(co.reshape(-1, 3) @ m[:3, :3].T + m[:3, 3])
-        tris.append(tr.reshape(-1, 3) + n)
+        tris.append(tr.reshape(-1, 3)[:: 1 + len(tr) // 180000] + n)  # a thinned-out sample is enough for dense trees
         owner.append(np.full(len(tris[-1]), o.get("segment", 0), np.uint8))
         n += len(verts[-1])
         ev.to_mesh_clear()
@@ -66,10 +70,12 @@ def main():
     out, t0 = Path(a.out).resolve(), time.time()
     spec = json.loads(Path(a.spec).read_text(encoding="utf-8"))
     bpy.ops.wm.read_factory_settings(use_empty=True)
+    w, h = spec["image"]
+    r = bpy.context.scene.render
+    r.resolution_x, r.resolution_y, r.resolution_percentage = w, h, 100
     b = Scene(spec)
     cam = b.build()
     bpy.context.view_layer.update()
-    w, h = spec["image"]
     seg, dist = look_through(cam, w, h, 4)
     built = time.time() - t0
     share = {n: float((seg == i).mean()) for i, n in enumerate(b.names)}
@@ -80,10 +86,9 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     sc = bpy.context.scene
     sc.render.engine = "CYCLES"
-    sc.render.resolution_x, sc.render.resolution_y, sc.render.resolution_percentage = w, h, 100
     cy = sc.cycles
     cy.samples, cy.use_denoising, cy.adaptive_threshold, cy.sample_clamp_indirect, cy.seed = a.samples, True, 0.02, 6, spec["seed"]
-    cy.max_bounces, cy.diffuse_bounces, cy.glossy_bounces = 8, 4, 4
+    cy.max_bounces, cy.diffuse_bounces, cy.glossy_bounces, cy.transmission_bounces, cy.transparent_max_bounces = 12, 4, 4, 12, 32
     prefs = bpy.context.preferences.addons["cycles"].preferences
     for kind in ("OPTIX", "CUDA"):
         try:

@@ -20,6 +20,9 @@ def lathe(name, profile, mat, matrix, col="Venue", n=40):
 def block(sc, e):
     """Plain box for anything without a part of its own: counters, bins, boards, walls."""
     x, y, z = e["center"][0], e["center"][1], e.get("z", 0.0)
+    if sc.library[e["material"]]["kind"] in ("wood", "timber"):  # grain has to follow the longest side
+        sx, sy, sz = e["size"]
+        return blocks("Block", [(-sx / 2, sx / 2, -sy / 2, sy / 2, 0, sz)], sc.mat(e["material"]), place((x, y), e["yaw"], sc.base(x, y) + z), "Venue", min(e.get("bevel", 0.01), min(e["size"]) / 3))
     T.box("Block", e["size"], V((x, y, sc.base(x, y) + z + e["size"][2] / 2)), sc.mat(e["material"]), "Venue", e.get("bevel", 0.01), e["yaw"])
 
 
@@ -42,18 +45,40 @@ def table(sc, e):
         umbrella(sc, e["umbrella"], m.translation.copy())
 
 
+def stool_mesh(sc, h, mat):
+    """Slim square timber stool: slatted seat, straight legs, rungs at two heights; one mesh standing on the origin."""
+    s, w = 0.155, 0.021
+    seat = [(-s - 0.02, s + 0.02, -s - 0.02 + i * 0.1175, -s - 0.02 + i * 0.1175 + 0.115, h - 0.032, h) for i in range(3)]
+    legs = [(a * (s - w) - w, a * (s - w) + w, b * (s - w) - w, b * (s - w) + w, 0, h - 0.032) for a in (-1, 1) for b in (-1, 1)]
+    rungs = [(-s + w, s - w, b * (s - w) - 0.012, b * (s - w) + 0.012, z, z + 0.038) for b in (-1, 1) for z in (0.2, h - 0.095)] + [(a * (s - w) - 0.012, a * (s - w) + 0.012, -s + w, s - w, z, z + 0.038) for a in (-1, 1) for z in (0.27, h - 0.095)]
+    before = set(bpy.data.objects)
+    blocks("SlimStool", seat + legs + rungs, mat, Matrix(), "Venue", 0.004)
+    made = [o for o in bpy.data.objects if o not in before]
+    out = bpy.data.objects.new("SlimStool", bpy.data.meshes.new("SlimStool"))
+    return Pieces(made, out)
+
+
+class Pieces:
+    """Several objects that are placed together, sharing their meshes."""
+
+    def __init__(self, made, holder):
+        self.parts = [(o.data, o.matrix_world.copy(), [(m.width, m.segments) for m in o.modifiers]) for o in made]
+        for o in [*made, holder]:
+            bpy.data.objects.remove(o)
+
+    def put(self, m, col):
+        for me, local, bevels in self.parts:
+            o = bpy.data.objects.new(me.name, me)
+            o.matrix_world = m @ local
+            for w, k in bevels:
+                b = o.modifiers.new("Bevel", "BEVEL")
+                b.width, b.segments = w, k
+            T.collection(col).objects.link(o)
+
+
 @part
 def bar_stool(sc, e):
-    """Square timber stool with splayed legs and two rungs per side."""
-    m, h, wood = place(e["center"], e["yaw"], sc.base(*e["center"])), e["height"], sc.mat(e["material"])
-    s, g = 0.15, 0.17
-    blocks("StoolSeat", [(-s - 0.01, s + 0.01, -s - 0.01, s + 0.01, h - 0.04, h)], wood, m, "Venue")
-    at = lambda i, z: V(((s - 0.02 + (g - s) * (1 - z / h)) * (1, 1, -1, -1)[i], (s - 0.02 + (g - s) * (1 - z / h)) * (1, -1, -1, 1)[i], z))
-    for i in range(4):
-        a, b = m @ at(i, 0), m @ at(i, h - 0.04)
-        T.cylinder("StoolLeg", a, b, 0.024, wood, "Venue", n=4)
-        for z in (0.2 + 0.07 * (i % 2), h - 0.1):
-            T.cylinder("StoolRung", m @ at(i, z), m @ at((i + 1) % 4, z), 0.014, wood, "Venue", n=4)
+    sc.once(("SlimStool", e["material"], e["height"]), lambda: stool_mesh(sc, e["height"], sc.mat(e["material"]))).put(place(e["center"], e["yaw"], sc.base(*e["center"])), "Venue")
 
 
 @part
@@ -108,19 +133,22 @@ def pine_tree(sc, e):
 
     tube([mid(i / 24) for i in range(25)], e["trunk"], e["trunk"] * 0.3)
 
-    def tuft(seed):
-        q = []
-        for i in range(120):
-            a, up = rng.uniform(0, 2 * math.pi), rng.uniform(0.05, 1.0)
-            d = V((math.cos(a) * math.sqrt(1 - up * up * 0.9), math.sin(a) * math.sqrt(1 - up * up * 0.9), up)).normalized()
-            s, o = d.cross(V((0, 0, 1.01))).normalized() * 0.0045, V((0, 0, rng.uniform(-0.12, 0.1)))
-            q.append((o - s, o + s, o + d * rng.uniform(0.15, 0.24)))
+    def tuft(seed):  # a shoot: long needles all along a slightly bent stem, folding forward towards the tip
+        q, ln = [], 0.3
+        for i in range(420):
+            t, a = rng.random() ** 0.85, rng.uniform(0, 2 * math.pi)
+            tilt = 1.25 - 0.75 * t + rng.uniform(-0.2, 0.2)
+            r = V((math.cos(a), math.sin(a), 0))
+            d = r * math.sin(tilt) + V((0, 0, math.cos(tilt)))
+            o, s = V((0.05 * t * t, 0, ln * t)) + r * 0.004, r.cross(d).normalized() * 0.002
+            end = o + d * rng.uniform(0.11, 0.17)
+            q.append((o - s, o + s, end + V((0, 0, -0.012 * math.sin(tilt)))))
         ob = T.add_mesh("Tuft", [p for t in q for p in t], [(3 * i, 3 * i + 1, 3 * i + 2) for i in range(len(q))], green, "Plants")
         me = ob.data
         bpy.data.objects.remove(ob)
         return me
 
-    tufts = sc.once(("Tuft", e["needles"]), lambda: [tuft(i) for i in range(4)])
+    tufts = sc.once(("Tuft", e["needles"]), lambda: [tuft(i) for i in range(5)])
     for i in range(e["branches"]):
         t = e["bare"] + (1 - e["bare"]) * (i + 0.5) / e["branches"]
         k = (t - e["bare"]) / (1 - e["bare"])
@@ -132,10 +160,10 @@ def pine_tree(sc, e):
         for _ in range(e["tufts"]):
             s = rng.uniform(0.3, 1.0)
             j = min(6, int(s * 7))
-            q = path[j].lerp(path[j + 1], s * 7 - j) + V([rng.gauss(0, 0.13) for _ in range(3)]) * crown * 0.75
-            d = (path[j + 1] - path[j]).normalized() + V((0, 0, 0.8)) + V([rng.uniform(-0.5, 0.5) for _ in range(3)])
+            q = path[j].lerp(path[j + 1], s * 7 - j) + V([rng.gauss(0, 0.11) for _ in range(3)]) * crown * 0.75
+            d = (path[j + 1] - path[j]).normalized() * 0.9 + V((0, 0, 0.7)) + V([rng.uniform(-0.6, 0.6) for _ in range(3)])
             o = bpy.data.objects.new("Tuft", rng.choice(tufts))
-            o.matrix_world = Matrix.Translation(q) @ d.to_track_quat("Z", "Y").to_matrix().to_4x4() @ Matrix.Scale(rng.uniform(0.8, 1.3), 4)
+            o.matrix_world = Matrix.Translation(q) @ d.to_track_quat("Z", "Y").to_matrix().to_4x4() @ Matrix.Rotation(rng.uniform(0, 6.28), 4, "Z") @ Matrix.Scale(rng.uniform(0.75, 1.25), 4)
             T.collection("Plants").objects.link(o)
 
 
@@ -146,8 +174,8 @@ def grass_clump(sc, e):
     base, v, f = V((x, y, sc.base(x, y))), [], []
     for _ in range(e["blades"]):
         a, ln = rng.uniform(0, 2 * math.pi), e["height"] * rng.uniform(0.65, 1.2)
-        out, side = V((math.cos(a), math.sin(a), 0)), V((-math.sin(a), math.cos(a), 0)) * rng.uniform(0.003, 0.006)
-        p, tilt, bend = base + out * rng.uniform(0, e["radius"]), rng.uniform(0.05, 0.4), rng.uniform(0.3, 1.15)
+        out, side = V((math.cos(a), math.sin(a), 0)), V((-math.sin(a), math.cos(a), 0)) * rng.uniform(0.0016, 0.0034)
+        p, tilt, bend = base + out * rng.uniform(0, e["radius"]), rng.uniform(0.05, 0.5), rng.uniform(0.4, 1.5)
         k = len(v)
         for i in range(8):
             t = i / 7
@@ -177,7 +205,7 @@ def planter_box(sc, e):
 
 
 def load_model(sc, name, pieces, tint):
-    """Meshes of a downloaded glTF model as (mesh, matrix), standing on the origin; `pieces` keeps parts by name prefix."""
+    """Meshes of a downloaded glTF model as (mesh, matrix), standing on the origin; `pieces` keeps parts by name prefix, or by exact name if it ends in $."""
     path = ASSETS / name / f"{name}.gltf"
     if not path.exists():
         raise FileNotFoundError(f"missing model: run  python scripts/fetch_polyhaven_textures.py model/{name}")
@@ -185,7 +213,7 @@ def load_model(sc, name, pieces, tint):
     bpy.ops.import_scene.gltf(filepath=str(path))
     bpy.context.view_layer.update()
     new = [o for o in bpy.data.objects if o not in before]
-    keep = [o for o in new if o.type == "MESH" and (not pieces or any(o.name.startswith(p) for p in pieces))]
+    keep = [o for o in new if o.type == "MESH" and (not pieces or any(o.name == p[:-1] if p.endswith("$") else o.name.startswith(p) for p in pieces))]
     if not keep:
         raise ValueError(f"no pieces {pieces} in {name}")
     pts = [o.matrix_world @ V(c) for o in keep for c in o.bound_box]
@@ -204,14 +232,16 @@ def load_model(sc, name, pieces, tint):
     return out
 
 
+def put_model(sc, asset, matrix, pieces=None, tint=None, col="Venue"):
+    for me, local in sc.once(("model", asset, str(pieces), str(tint)), lambda: load_model(sc, asset, pieces, tint)):
+        o = bpy.data.objects.new(asset, me)
+        o.matrix_world = matrix @ local
+        T.collection(col).objects.link(o)
+
+
 @part
 def model(sc, e):
     """Downloaded model at `center` (and height `z`), `scale` per axis; repeats at every place in `at` if given."""
-    pieces, tint = e.get("pieces"), e.get("tint")
-    parts = sc.once(("model", e["asset"], str(pieces), str(tint)), lambda: load_model(sc, e["asset"], pieces, tint))
     for x, y, yaw in e.get("at") or [[*e["center"], e["yaw"]]]:
         m = Matrix.Translation((x, y, sc.base(x, y) + e.get("z", 0.0))) @ Matrix.Rotation(yaw, 4, "Z") @ Matrix.Diagonal((*e.get("scale", (1, 1, 1)), 1))
-        for me, local in parts:
-            o = bpy.data.objects.new(e["asset"], me)
-            o.matrix_world = m @ local
-            T.collection("Venue").objects.link(o)
+        put_model(sc, e["asset"], m, e.get("pieces"), e.get("tint"))

@@ -47,11 +47,12 @@ KINDS = {  # material kind -> texture builder for its settings
     "worn": lambda q: MT.worn(tuple(q["color"]), (0.13, 0.075, 0.08)),
     "terrazzo": lambda q: MT.terrazzo,
     "leaf": lambda q: MT.leafy,
-    "beach_sand": lambda q: MT.beach_sand(tuple(q["tint"])),
+    "beach_sand": lambda q: MT.beach_sand(tuple(q["tint"]), q.get("trampled", 0.0)),
     "sea": lambda q: MT.sea(tuple(q["color"]), tuple(q["deep"]), q["foam"]),
     "pool_water": lambda q: MT.pool_water,
     "pool_tile": lambda q: MT.pool_tile(tuple(q["color"])),
     "wood": lambda q: MT.wood(tuple(q["color"]), q.get("wear", 0.0)),
+    "timber": lambda q: MT.timber(q["texture"], q["tile"], tuple(q["tint"]), q.get("wear", 0.5)),
     "canvas": lambda q: MT.canvas(tuple(q["color"])),
     "boards": lambda q: MT.boards(tuple(q["color"]), q.get("fade", 0.6)),
     "blades": lambda q: MT.blades(tuple(q["color"])),
@@ -59,6 +60,34 @@ KINDS = {  # material kind -> texture builder for its settings
     "scrub": lambda q: MT.scrub(tuple(q["color"])),
 }
 ROUGH = {"leather": 0.4, "fabric": 0.9, "rock": 0.9, "terrazzo": 0.2, "leaf": 0.36, "wood": 0.6, "straw": 0.95, "canvas": 0.9, "boards": 0.8, "blades": 0.5, "scrub": 0.95, "pool_water": 0.03, "pool_tile": 0.2}
+
+
+def photo_finish(bloom, vignette):
+    """Compositor effect after the render: light spilling around highlights, corners a little darker. Kept in the saved file."""
+    sc, g = bpy.context.scene, bpy.data.node_groups.new("PhotoFinish", "CompositorNodeTree")
+    g.interface.new_socket("Image", in_out="INPUT", socket_type="NodeSocketColor")
+    g.interface.new_socket("Image", in_out="OUTPUT", socket_type="NodeSocketColor")
+    n, l = g.nodes, g.links
+    glare, mask, blur, ramp, mix = (n.new(k) for k in ("CompositorNodeGlare", "CompositorNodeEllipseMask", "CompositorNodeBlur", "ShaderNodeMapRange", "ShaderNodeMix"))
+    for k, v in (("Type", "Bloom"), ("Quality", "High"), ("Threshold", 1.5), ("Strength", bloom), ("Size", 0.4)):
+        glare.inputs[k].default_value = v
+    mask.inputs["Size"].default_value = (0.85, 0.75)
+    r = sc.render.resolution_x * 0.22
+    blur.inputs["Size"].default_value = (r, r)
+    ramp.inputs["To Min"].default_value, ramp.inputs["To Max"].default_value = 1 - vignette, 1.0
+    mix.data_type, mix.blend_type = "RGBA", "MULTIPLY"
+    a, b = [x for x in mix.inputs if x.type == "RGBA"][:2]
+    next(x for x in mix.inputs if x.type == "VALUE" and x.enabled).default_value = 1.0
+    l.new(n.new("NodeGroupInput").outputs[0], glare.inputs["Image"])
+    l.new(glare.outputs[0], a)
+    l.new(mask.outputs[0], blur.inputs["Image"])
+    l.new(blur.outputs[0], ramp.inputs["Value"])
+    l.new(ramp.outputs[0], b)
+    l.new(next(x for x in mix.outputs if x.type == "RGBA"), n.new("NodeGroupOutput").inputs[0])
+    if hasattr(sc, "compositor_effects"):  # Blender 5.3 and later stack effects
+        sc.compositor_effects.new("PhotoFinish").node_group = g
+    else:
+        sc.compositing_node_group = g
 
 
 class Scene:
@@ -161,6 +190,10 @@ class Scene:
         o.location, o.rotation_euler = c["position"], (math.pi / 2 + c["pitch"], 0, -c["yaw"])
         bpy.context.scene.collection.objects.link(o)
         bpy.context.scene.camera = o
+        finish = self.spec["atmosphere"].get("finish")
+        if finish:
+            cam.dof.use_dof, cam.dof.aperture_fstop, cam.dof.focus_distance = True, finish["fstop"], finish["focus"]
+            photo_finish(finish["bloom"], finish["vignette"])
         return o
 
     def build(self):

@@ -25,7 +25,7 @@ def shape(name, polys, mat, col="Beach", smooth=False, matrix=None, mats=None):
     return ob
 
 
-def blocks(name, items, mat, matrix, col="Beach"):
+def blocks(name, items, mat, matrix, col="Beach", bevel=0.0):
     """Many boxes (x0, x1, y0, y1, z0, z1) in up to three meshes, one per main direction, with local x along the grain."""
     for axis in range(3):
         turn = Matrix([[float((c + axis) % 3 == r) for c in range(3)] for r in range(3)]).to_4x4()  # local x -> `axis`
@@ -39,7 +39,10 @@ def blocks(name, items, mat, matrix, col="Beach"):
             vs += [(x, y, z) for x in (r[0], t[0]) for y in (r[1], t[1]) for z in (r[2], t[2])]
             fs += [tuple(k + i for i in f) for f in ((0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3))]
         if vs:
-            T.add_mesh(name, vs, fs, mat, col, matrix=matrix @ turn)
+            ob = T.add_mesh(name, vs, fs, mat, col, matrix=matrix @ turn)
+            if bevel:
+                b = ob.modifiers.new("Bevel", "BEVEL")
+                b.width, b.segments, b.use_clamp_overlap = bevel, 2, True
 
 
 def place(center, yaw, z):
@@ -79,7 +82,7 @@ def beach(sc, e):
         return height(x, y)
 
     sc.ground, sc.inland, sc.sea_level = height, inland, level
-    vs, faces = fan(sc, 0.7, 1500, 420, 330, carved)
+    vs, faces = fan(sc, 0.7, 1500, *((1100, 330, carved, math.pi) if e.get("around") else (420, 330, carved)))
     sand, hills = (sc.mat(m) for m in e["materials"])
     ob = T.add_mesh("Beach", vs, faces, sand, "Outside", smooth=True)
     ob.data.materials.append(hills)
@@ -97,7 +100,7 @@ def sea(sc, e):
         swell = math.sin(d * 0.75 + w) + 0.6 * math.sin(d * 1.3 + x * 0.3 + 2 * w) + 1.2 * noise.noise(V((x / 2.6, y / 2.6, 5)))
         return sc.sea_level + amp * swell * min(1, 70 / max(r, 1)) * min(1, max(0.12, -sc.inland(x, y) / 14))
 
-    vs, faces = fan(sc, 2.0, 4500, 420, 380, height)
+    vs, faces = fan(sc, 2.0, 4500, *((1100, 330, height, math.pi) if e.get("around") else (420, 380, height)))
     far = [sc.inland(x, y) for x, y, _ in vs]
     ob = T.add_mesh("Sea", vs, [f for f in faces if min(far[k] for k in f) < 2.5], sc.mat(e["material"]), "Outside", smooth=True)
     ob.data.attributes.new("inland", "FLOAT", "POINT").data.foreach_set("value", far)
@@ -258,10 +261,10 @@ def market_parasol(sc, u, at):
         def panel(i, j, t, seed, slack=1.0):
             p = rib(i, t).lerp(rib(i + 1, t), j)
             mid, side = math.sin(math.pi * j), min(j, 1 - j)
-            pull = 1 - 0.035 * mid * t ** 3  # the free edge bows inwards between the rib tips
-            z = -0.045 * r * mid * t ** 1.6 * slack
+            pull = 1 - 0.012 * mid * t ** 3  # the free edge bows inwards between the rib tips
+            z = -0.02 * r * mid * t ** 1.6 * slack
             z += 0.011 * t ** 2 * math.sin(j * 40 + seed + 4 * t) * math.exp(-9 * side)  # puckers along the stitching
-            z += 0.02 * t * slack * noise.noise(V((j * 3.2, t * 2.4, seed))) + 0.012 * t ** 2 * noise.noise(V((j * 11, t * 2.0, seed + 9)))
+            z += 0.012 * t * slack * noise.noise(V((j * 3.2, t * 2.4, seed))) + 0.012 * t ** 2 * noise.noise(V((j * 11, t * 2.0, seed + 9)))
             fan_ = math.atan2(1 - t, side + 0.02)  # tension folds that run from the rib tips
             z += 0.012 * math.sin(fan_ * 15 + seed) * math.exp(-((1 - t) ** 2 + side ** 2) * 14) * (1 - math.exp(-side * 18))
             return V((p.x * pull, p.y * pull, p.z + z))
@@ -277,8 +280,8 @@ def market_parasol(sc, u, at):
                 for j in range(nj + 1):
                     p, s = panel(i, j / nj, 1.0, seed), k / 6
                     out = V((p.x, p.y, 0)).normalized()
-                    wave = (0.006 * math.sin(j * 1.35 + seed) + 0.022 * noise.noise(V((j * 0.35, seed, 2)))) * s
-                    row.append(p + out * (0.012 + wave + 0.012 * s) - V((0, 0, hang * s + 0.012 * s * noise.noise(V((j * 0.2, seed, 7))))))
+                    wave = (0.003 * math.sin(j * 1.35 + seed) + 0.009 * noise.noise(V((j * 0.35, seed, 2)))) * s
+                    row.append(p + out * (0.004 * min(1, 3 * s) + wave + 0.006 * s) + V((0, 0, 0.004 * (1 - s))) - V((0, 0, hang * s + 0.006 * s * noise.noise(V((j * 0.2, seed, 7))))))
                 rows.append(row)
                 dirt.append([0.75 if k == 6 else 0.5 if k == 0 else 0.25] * (nj + 1))
             sheet(rows, dirt, "ParasolValance")
@@ -319,7 +322,7 @@ def umbrella(sc, u, at):
     r, h, mats = u["radius"], u["height"], [sc.mat(x) for x in u["materials"]]
     if u["kind"] == "market":
         return market_parasol(sc, u, at)
-    key = ("umbrella", str(u))
+    key = ("umbrella", str(u), sc.rng.randrange(4) if u["kind"] == "thatch" else 0)  # four straw roofs, so neighbours differ
     if u["kind"] == "thatch":
         n = 12
         ring = [V((math.cos(2 * math.pi * i / n) * r, math.sin(2 * math.pi * i / n) * r, h - 0.32 * r)) for i in range(n)]
@@ -350,7 +353,9 @@ def umbrella(sc, u, at):
     if not fresh:
         top = bpy.data.objects.new(top.name, top.data)
         T.collection("Beach").objects.link(top)
-    top.matrix_world = Matrix.Translation(at) @ Matrix.Rotation(sc.rng.uniform(0, 1), 4, "Z")
+    top.matrix_world = Matrix.Translation(at) @ Matrix.Rotation(sc.rng.uniform(0, 6.28), 4, "Z")
+    if u["kind"] == "thatch":  # weathered by hand and wind: none stands quite straight or has quite the same height
+        top.matrix_world = top.matrix_world @ Matrix.Rotation(sc.rng.gauss(0, 0.025), 4, "X") @ Matrix.Diagonal((sc.rng.uniform(0.94, 1.06), sc.rng.uniform(0.94, 1.06), sc.rng.uniform(0.985, 1.03), 1))
     T.cylinder("ParasolPole", at - V((0, 0, 0.3)), at + V((0, 0, h + 0.1)), 0.03, smooth(sc, u["pole"]), "Beach", n=14)
 
 
@@ -375,15 +380,15 @@ def lounger(sc, m, frame, cloth, towel=None, back=0.6):
 def sunbeds(sc, e):
     """Grid of sunbed pairs, each pair with a parasol and a small table, looking along `facing`."""
     yaw = e["facing"] - math.pi / 2
-    frame, cloth, towel = smooth(sc, e["frame"]), sc.mat(e["cushion"]), sc.mat(e["towel"])
+    frame, cloth, towel = smooth(sc, e["frame"]), sc.mat(e["cushion"]), [sc.mat(x) for x in ([e["towel"]] if isinstance(e["towel"], str) else e["towel"])]
     for i in range(e["cols"]):
         for j in range(e["rows"]):
             c = place(e["center"], yaw, 0) @ V(((i - (e["cols"] - 1) / 2) * e["spacing"][0], (j - (e["rows"] - 1) / 2) * e["spacing"][1], 0))
             z = sc.base(c.x, c.y)
             m = place((c.x, c.y), yaw, z)
             for s in (-1, 1):
-                turn = Matrix.Translation((s * 0.72, sc.rng.uniform(-0.08, 0.08), 0)) @ Matrix.Rotation(sc.rng.uniform(-0.05, 0.05), 4, "Z")
-                lounger(sc, m @ turn, frame, cloth, towel if sc.rng.random() < 0.5 else None, sc.rng.choice((0.35, 0.6, 0.8)))
+                turn = Matrix.Translation((s * 0.72, sc.rng.uniform(-0.18, 0.18), 0)) @ Matrix.Rotation(sc.rng.gauss(0, 0.07), 4, "Z")
+                lounger(sc, m @ turn, frame, cloth, sc.rng.choice(towel) if sc.rng.random() < 0.5 else None, sc.rng.choice((0.04, 0.35, 0.6, 0.8, 1.0)))
             top = m @ V((0, -0.25, 0.4))
             T.cylinder("SideTable", top, top + V((0, 0, 0.03)), 0.2, frame, "Beach", n=24)
             umbrella(sc, e["umbrella"], m @ V((0, -0.55, 0)))

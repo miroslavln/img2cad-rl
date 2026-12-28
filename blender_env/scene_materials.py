@@ -246,10 +246,24 @@ def shore_distance(n, l, wobble, scale):
     return m.outputs[0]
 
 
-def beach_sand(tint):
-    """Rippled sand that turns dark and shiny where the sea has just been."""
+def beach_sand(tint, trampled=0.0):
+    """Rippled sand that turns dark and shiny where the sea has just been; `trampled` adds footprints."""
     def build(n, l, b):
         scanned("sand_03", 3.2, tint, 0.09)(n, l, b)
+        if trampled:
+            tc, vo = n.new("ShaderNodeTexCoord"), n.new("ShaderNodeTexVoronoi")
+            vo.feature, vo.inputs["Scale"].default_value = "SMOOTH_F1", 3.1
+            wob, _ = noise_ramp(n, l, 2.4, [(0, (0, 0, 0)), (1, (1, 1, 1))], 4, 0.6)
+            l.new(times(n, l, tc.outputs["Object"], wob.outputs[0], "ADD", 0.5), vo.inputs["Vector"])
+            pits = remap(n, l, vo.outputs["Distance"], 0.05, 0.5)
+            mix = n.new("ShaderNodeBump")
+            mix.inputs["Strength"].default_value, mix.inputs["Distance"].default_value = trampled, 0.09
+            l.new(pits, mix.inputs["Height"])
+            l.new(b.inputs["Normal"].links[0].from_socket, mix.inputs["Normal"])
+            l.new(mix.outputs[0], b.inputs["Normal"])
+            c = b.inputs["Base Color"].links[0].from_socket
+            patches, _ = noise_ramp(n, l, 0.35, [(0.35, (0.8, 0.79, 0.78)), (0.65, (1.12, 1.11, 1.08))], 8, 0.65)
+            l.new(times(n, l, c, patches.outputs[0]), b.inputs["Base Color"])
         dry, rough = b.inputs["Base Color"].links[0].from_socket, b.inputs["Roughness"].links[0].from_socket
         wet = remap(n, l, shore_distance(n, l, 2.5, 0.5), 2.2, 5.0, 1.0, 0.0)
         l.new(blend(n, l, wet, dry, times(n, l, dry, (0.36, 0.33, 0.32))), b.inputs["Base Color"])
@@ -275,7 +289,7 @@ def sea(shallow, deep, foam_amount):
         l.new(blend(n, l, foam, c, (0.85, 0.87, 0.87)), b.inputs["Base Color"])
         l.new(blend(n, l, foam, (0.05,) * 3, (0.7,) * 3), b.inputs["Roughness"])
         l.new(blend(n, l, foam, blend(n, l, remap(n, l, raw, -7, 0.5, 0, 1), (1, 1, 1), (0.25,) * 3), (1, 1, 1)), b.inputs["Alpha"])
-        b.inputs["IOR"].default_value = 1.33
+        b.inputs["IOR"].default_value = 1.2  # below water's 1.33: far waves lean towards the viewer and mirror less sky than a flat sheet
         _, tx = noise_ramp(n, l, 1.3, [(0, (0, 0, 0)), (1, (1, 1, 1))], 7, 0.62)
         bump(n, l, b, tx.outputs[0], 0.55, 0.12)
     return build
@@ -317,6 +331,35 @@ def wood(color, wear=0.0, stretch=(1.2, 22, 22)):
             c = times(n, l, c, cracks.outputs[0], fac=wear)
         l.new(c, b.inputs["Base Color"])
         bump(n, l, b, tx.outputs[0], 0.3 + 0.4 * wear, 0.006)
+    return build
+
+
+def timber(name, tile, tint, wear=0.5):
+    """Scanned planks as single pieces of timber: grain along the object's x axis, every piece cut from another spot of the scan."""
+    def build(n, l, b):
+        tc, sep, xy, mp, geo, shift = (n.new(k) for k in ("ShaderNodeTexCoord", "ShaderNodeSeparateXYZ", "ShaderNodeCombineXYZ", "ShaderNodeMapping", "ShaderNodeNewGeometry", "ShaderNodeVectorMath"))
+        l.new(tc.outputs["Object"], sep.inputs[0])
+        l.new(times(n, l, sep.outputs["Y"], sep.outputs["Z"], "ADD"), xy.inputs[0])  # flat faces change in only one of the two
+        l.new(sep.outputs["X"], xy.inputs[1])
+        shift.operation, shift.inputs[1].default_value = "MULTIPLY", (7.31, 13.7, 0)
+        l.new(geo.outputs["Random Per Island"], shift.inputs[0])
+        mp.inputs["Scale"].default_value = (1 / tile,) * 3
+        l.new(xy.outputs[0], mp.inputs["Vector"])
+        l.new(shift.outputs[0], mp.inputs["Location"])
+
+        def tex(kind):
+            im = n.new("ShaderNodeTexImage")
+            im.image = bpy.data.images.load(str(TEX / name / f"{kind}_2k.jpg"), check_existing=True)
+            if kind != "diff":
+                im.image.colorspace_settings.name = "Non-Color"
+            l.new(mp.outputs[0], im.inputs[0])
+            return im.outputs["Color"]
+
+        c = times(n, l, times(n, l, tex("diff"), tint), islands(n, l, 0.72, 1.22))
+        dirt, _ = noise_ramp(n, l, 1.1, [(0.32, (0.5, 0.47, 0.43)), (0.52, (0.97, 0.97, 0.97)), (0.7, (1.2, 1.17, 1.1))], 12, 0.75)
+        l.new(times(n, l, c, dirt.outputs[0], fac=wear), b.inputs["Base Color"])
+        l.new(tex("rough"), b.inputs["Roughness"])
+        bump(n, l, b, tex("disp"), 0.7, 0.004)
     return build
 
 
@@ -417,6 +460,7 @@ def blades(color):
     def build(n, l, b):
         c = times(n, l, color, islands(n, l, 0.45, 1.6))
         l.new(c, b.inputs["Base Color"])
+        b.inputs["Roughness"].default_value = 0.65
         out = next(x for x in n if x.type == "OUTPUT_MATERIAL")
         through, mix = n.new("ShaderNodeBsdfTranslucent"), n.new("ShaderNodeMixShader")
         l.new(c, through.inputs["Color"])

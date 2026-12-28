@@ -18,3 +18,4 @@ trl
 jinja2>=3.1.6
 boto3
 
+anthropic  # only for scene_gen.photo.run
