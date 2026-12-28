@@ -5,6 +5,7 @@ import random
 
 import bmesh
 import bpy
+import numpy as np
 from mathutils import Matrix, noise
 
 from scene_gen.parts.beach import blocks, place, shape
@@ -37,10 +38,20 @@ def outward(path):
     return out
 
 
-def sweep(name, path, normals, profile, mat, col="Structure", smooth=True, closed=False):
-    """Profile of (outward, height) pairs carried along a plan path."""
+def room_behind(path, normals, deep):
+    """How far each point may reach outward, at most `deep`, before it comes closer to another stretch of the path: sharp turns would fold over."""
+    p, q = np.array([v.xy for v in path]), np.array([v.xy for v in normals])
+    limit, free = np.full(len(p), 0.3), np.ones(len(p), bool)
+    for d in np.arange(0.4, deep + 0.05, 0.1):
+        free &= np.linalg.norm((p + q * d)[:, None] - p[None], axis=2).min(1) > d * 0.97 - 0.02
+        limit[free] = min(d, deep)
+    return limit
+
+
+def sweep(name, path, normals, profile, mat, col="Structure", smooth=True, closed=False, limit=None):
+    """Profile of (outward, height) pairs carried along a plan path; `limit` caps the outward reach at each point."""
     k = len(profile)
-    v = [(*(p + n * o).xy, z) for p, n in zip(path, normals) for o, z in profile]
+    v = [(*(p + n * min(o, r)).xy, z) for p, n, r in zip(path, normals, limit if limit is not None else [1e9] * len(path)) for o, z in profile]
     f = [(i * k + j, i * k + (j + 1) % k, (i + 1) * k + (j + 1) % k, (i + 1) * k + j) for i in range(len(path) - 1) for j in range(k if closed else k - 1)]
     ob = T.add_mesh(name, v, f, mat, col, smooth)
     if smooth:
@@ -85,6 +96,19 @@ def hang_light(sc, at, pan, tilt, size=1.0, beam=None):
         o = bpy.data.objects.new("Beam", d)
         o.matrix_world = Matrix.LocRotScale((h @ V((0, 0, -0.42))), h.to_quaternion(), None)
         T.collection("Lights").objects.link(o)
+
+
+@part
+def stage_lights(sc, e):
+    """Moving lights hanging from the points `at`, turned towards `aim` or at random."""
+    for p in e["at"]:
+        p = V(p)
+        pan, tilt = sc.rng.uniform(-3, 3), sc.rng.uniform(0, 0.8)
+        if e.get("aim"):
+            d = V(e["aim"]) - p
+            pan, tilt = math.atan2(-d.x, d.y), math.atan2(d.xy.length, -d.z)
+        blocks("LightBar", [(-0.35, 0.35, -0.03, 0.03, 0, 0.05)], sc.dark, Matrix.Translation(p), "Structure")
+        hang_light(sc, p, pan, tilt, e["size"], e.get("beam"))
 
 
 @part
@@ -195,23 +219,25 @@ def club_shell(sc, e):
 
 @part
 def balcony(sc, e):
-    """Gallery along a plan path, on the right of the walking direction: slab, fascia with LED band, rail with glass."""
+    """Gallery along a plan path, on the right of the walking direction: slab, fascia with LED band, rail with glass.
+
+    `led_z`, `parapet` and `rail` are heights above the gallery floor `z`; `floor` is the height of the hall's floor."""
     path = smooth_path(e["path"])
     nrm, z, deep = outward(path), e["z"], e["depth"]
-    trim, clad = sc.mat(e["trim"]), sc.mat(e["fascia"])
-    lo, hi = e["led_z"]
-    sweep("BalconySlab", path, nrm, [(0.12, lo - 0.1), (0.12, z), (deep, z), (deep, z - 0.45), (0.9, z - 0.45), (0.6, lo - 0.75), (0.16, lo - 0.7)], clad, closed=True)
+    trim, clad, room = sc.mat(e["trim"]), sc.mat(e["fascia"]), room_behind(path, nrm, deep)
+    lo, hi = (z + h for h in e["led_z"])
+    sweep("BalconySlab", path, nrm, [(0.12, lo - 0.1), (0.12, z), (deep, z), (deep, z - 0.45), (0.9, z - 0.45), (0.6, lo - 0.75), (0.16, lo - 0.7)], clad, closed=True, limit=room)
     sweep("BalconyLed", path, nrm, [(0.0, lo), (-0.02, (lo + hi) / 2), (0.0, hi)], sc.mat(e["led"]), "Lights")
     sweep("LedTrim", path, nrm, [(0.12, hi + 0.07), (-0.07, hi + 0.07), (-0.07, hi), (0.02, hi)], trim)
     sweep("LedTrim", path, nrm, [(0.02, lo), (-0.07, lo), (-0.07, lo - 0.08), (0.16, lo - 0.1)], trim)
-    top = e["parapet"]
+    top = z + e["parapet"]
     sweep("Parapet", path, nrm, [(-0.02, hi + 0.07), (0.03, top - 0.06), (-0.02, top - 0.05), (-0.02, top), (0.2, top), (0.2, z)], clad)
     glass = sc.plain("RailGlass", (0.8, 0.85, 0.95), 0.03, 0.0, lambda n, l, b: setattr(b.inputs["Alpha"], "default_value", 0.14))
-    sweep("RailGlass", path, nrm, [(0.09, top), (0.09, e["rail"])], glass)
-    sweep("HandRail", path, nrm, [(0.05, e["rail"]), (0.05, e["rail"] + 0.035), (0.14, e["rail"] + 0.035), (0.14, e["rail"])], trim, closed=True)
+    sweep("RailGlass", path, nrm, [(0.09, top), (0.09, z + e["rail"])], glass)
+    sweep("HandRail", path, nrm, [(0.05, z + e["rail"]), (0.05, z + e["rail"] + 0.035), (0.14, z + e["rail"] + 0.035), (0.14, z + e["rail"])], trim, closed=True)
     # room below the gallery: back wall with a low warm strip
-    sweep("UnderWall", path, nrm, [(deep * 0.72, z - 0.45), (deep * 0.72, e["floor"])], sc.mat(e["under"]))
-    sweep("UnderStrip", path, nrm, [(deep * 0.72 - 0.02, e["floor"] + 0.25), (deep * 0.72 - 0.02, e["floor"] + 0.31)], sc.mat(e["strip"]), "Lights")
+    sweep("UnderWall", path, nrm, [(deep * 0.72, z - 0.45), (deep * 0.72, e["floor"])], sc.mat(e["under"]), limit=room)
+    sweep("UnderStrip", path, nrm, [(deep * 0.72 - 0.02, e["floor"] + 0.25), (deep * 0.72 - 0.02, e["floor"] + 0.31)], sc.mat(e["strip"]), "Lights", limit=room - 0.02)
 
 
 @part
@@ -219,7 +245,7 @@ def soffit(sc, e):
     """Ceiling edge along a path carrying an LED band; `rise` closes the space above it, `depth` runs back over the gallery."""
     path = smooth_path(e["path"])
     nrm, (lo, hi), trim = outward(path), e["led_z"], sc.mat(e["trim"])
-    if e["led"]:
+    if e.get("led"):
         sweep("SoffitLed", path, nrm, [(0, lo), (-0.02, (lo + hi) / 2), (0, hi)], sc.mat(e["led"]), "Lights")
     else:
         sweep("SoffitFace", path, nrm, [(0, lo), (0, hi)], sc.mat(e["material"]))
@@ -289,7 +315,8 @@ def stage_screens(sc, e):
         T.add_mesh("Screen", v, [(2 * k, 2 * k + 2, 2 * k + 3, 2 * k + 1) for k in range(n)], led, "Lights", True, m)
         back = [(x * 1.01, y + 0.03, zz) for x, y in pts for zz in (z - h - e["gap"], z)]
         T.add_mesh("ScreenBack", back, [(2 * k, 2 * k + 2, 2 * k + 3, 2 * k + 1) for k in range(n)], sc.dark, "Structure", True, m)
-    for x, z, s in e["lights"]:
+    for q in e["lights"]:
+        x, z, s = (*q, 1.0)[:3]
         p = m @ V((x, -0.5, z))
         blocks("LightBar", [(-0.35, 0.35, -0.03, 0.03, 0, 0.05)], sc.dark, Matrix.Translation(p), "Structure")
         hang_light(sc, p, sc.rng.uniform(-0.6, 0.6), sc.rng.uniform(-0.5, 0.5), s)
@@ -508,6 +535,7 @@ def crowd(sc, e):
         poly = e["area"]
         xs, ys = [p[0] for p in poly], [p[1] for p in poly]
     inside = lambda x, y: sum((a[1] > y) != (b[1] > y) and x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0] for a, b in zip(poly, poly[1:] + poly[:1])) % 2
+    keep_out = [(*k["center"], k["radius"]) if isinstance(k, dict) else k for k in e.get("keep_out", [])]
     while len(spots) < e["count"] and tries < e["count"] * 40:
         tries += 1
         if e.get("line"):
@@ -517,7 +545,7 @@ def crowd(sc, e):
             q = V((rng.uniform(min(xs), max(xs)), rng.uniform(min(ys), max(ys)), 0))
             if not inside(q.x, q.y):
                 continue
-        if any(math.hypot(q.x - x, q.y - y) < r for x, y, r in e.get("keep_out", [])) or noise.noise(q * 0.45) < rng.uniform(-0.9, 0.1) - 0.15:
+        if any(math.hypot(q.x - x, q.y - y) < r for x, y, r in keep_out) or noise.noise(q * 0.45) < rng.uniform(-0.9, 0.1) - 0.15:
             continue
         if all((q - p).length > e["gap"] for p in spots):
             spots.append(q)

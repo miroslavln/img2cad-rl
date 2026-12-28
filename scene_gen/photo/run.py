@@ -41,13 +41,14 @@ def render(spec: dict, out: Path, samples: int, timeout: int, save_blend=False) 
     out.mkdir(parents=True, exist_ok=True)
     (out / "spec.json").write_text(dumps(spec), encoding="utf-8")
     cmd = [blender(), "-b", "--factory-startup", "-P", str(ROOT / "scene_gen" / "build.py"), "--", str(out / "spec.json"), str(out), "--samples", str(samples)] + ["--save-blend"] * save_blend
-    try:
-        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return f"building took longer than {timeout} s; use fewer or simpler things"
-    (out / "blender.log").write_text(r.stdout + r.stderr, encoding="utf-8")
-    if "DONE built" in r.stdout and (out / "image.png").exists():
-        return ""
+    for log in ("blender.log", "blender_retry.log"):  # a full memory can stop a good recipe, so a failure must happen twice to count
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return f"building took longer than {timeout} s; use fewer or simpler things"
+        (out / log).write_text(r.stdout + r.stderr, encoding="utf-8")
+        if "DONE built" in r.stdout and (out / "image.png").exists():
+            return ""
     lines = [s for s in (r.stdout + r.stderr).splitlines() if "Error" in s and "HIP" not in s]
     return "the scene could not be built: " + (lines[-1] if lines else "Blender gave no reason")
 

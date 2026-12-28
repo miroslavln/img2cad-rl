@@ -10,8 +10,10 @@ from scene_gen.common import r3, to_local, used_materials
 from scene_gen.photo import catalog as C
 
 MARKS = {"px", "u", "top_px"}  # keys of a value given in photo pixels
-ORDER = ["tunnel", "deck", "beach", "desert", "sea", "window", "floor"]  # what must be built before what
+ORDER = ["tunnel", "club_shell", "deck", "beach", "desert", "sea", "window", "floor"]  # what must be built before what
 NEEDS = {"sea": "beach", "boat": "sea", "window": "tunnel", "floor": "tunnel", "floor_rings": "tunnel", "pipe_run": "tunnel", "pipe_riser": "tunnel", "pipe_loop": "tunnel", "cables": "tunnel", "rock_tower": "desert", "dome": "desert", "pool": "deck"}
+GROUND = ("beach", "desert", "tunnel", "club_shell")
+RISING = {"haze": ("x", "y", "z"), "balcony": ("led_z",), "soffit": ("led_z",), "column": ("z",), "crowd": ("band",)}  # pairs that go from low to high
 PARTS = {**C.STRUCTURE, **C.ITEMS}
 
 
@@ -82,6 +84,13 @@ class View:
                 if height is not None or self.base(*p) == h:
                     return p
         return [x / -z * self.eye, y / -z * self.eye]
+
+    def level(self, u, v, height):
+        """Point `height` metres above the floor seen at a pixel."""
+        x, y, z = self.ray(u, v)
+        if abs(z) < 1e-4 or (height - self.eye) / z <= 0:
+            raise ValueError(f"nothing at height {height:g} can be seen in row {v:g}: the camera is at {self.eye:g}, so higher things are above the horizon and lower ones below it")
+        return [x * (height - self.eye) / z, y * (height - self.eye) / z]
 
     def air(self, u, v, dist):
         x, y, z = self.ray(u, v)
@@ -184,11 +193,33 @@ class Checker:
                     out = self.view.floor(*px, floor)
                 except ValueError as e:
                     return self.fail(where, str(e))
+            elif not air and pixel and set(x) == {"px", "z"} and number(x["z"]):
+                try:
+                    out = self.view.level(*px, x["z"])
+                except ValueError as e:
+                    return self.fail(where, str(e))
             elif not air and number(u) and d and set(x) == {"u", "dist"}:
                 out = self.view.column(u, d)
             else:
-                return self.fail(where, 'use {"px": [u, v], "dist": d}' if air else 'use {"px": [u, v]} or {"u": u, "dist": d}')
+                return self.fail(where, 'use {"px": [u, v], "dist": d}' if air else 'use {"px": [u, v]}, {"px": [u, v], "z": height} or {"u": u, "dist": d}')
         return out if all(abs(v) < 6000 for v in out) else self.fail(where, f"is {max(map(abs, out)):.0f} m away; the pixel is too close to the horizon, use u and dist")
+
+
+def club_faults(k: Checker, name: str, t: str, e: dict) -> None:
+    """Rules between the fields of one club part."""
+    for f in RISING.get(t, ()):
+        v = e.get(f)
+        if v and None not in v and v[0] >= v[1]:
+            k.fail(f"{name}.{f}", "the first number must be the lower one")
+    if t == "crowd" and ("area" in e) == ("line" in e):
+        k.fail(name, "give either `area` or `line`")
+    if t == "crystal_column" and None not in (e.get("z"), e.get("top")) and not 0 < e["top"] - e["z"] <= 12:
+        k.fail(f"{name}.top", "must be 0..12 m above z")
+    for i, q in enumerate(e.get("rings") or [] if t == "ring_chandelier" else []):
+        if q and None not in (q.get("inner"), q.get("outer")) and q["outer"] - q["inner"] < 0.2:
+            k.fail(f"{name}.rings[{i}]", "outer must be at least 0.2 more than inner")
+    if t == "stage_screens" and None not in (e.get("pitch"), e.get("gap")) and e["gap"] >= e["pitch"]:
+        k.fail(f"{name}.gap", "must be smaller than pitch")
 
 
 def resolve(recipe: dict, width: int, height: int) -> dict:
@@ -221,6 +252,7 @@ def resolve(recipe: dict, width: int, height: int) -> dict:
         got = k.fields(name, e, PARTS[t][1], floor=deck if number(deck) else None)
         if got is not None:
             built[name] = dict(type=t, id=name, **got)
+            club_faults(k, name, t, got)
             if t == "deck" and not any(f.startswith(name) for f in k.faults):
                 view.decks.append(built[name])
         if t in NEEDS and NEEDS[t] not in types.values():
@@ -237,8 +269,10 @@ def resolve(recipe: dict, width: int, height: int) -> dict:
                 k.fail(name, f"{got['asset']} has no variants")
     if "tunnel" in types.values() and "beach" in types.values():
         k.fail("set", "a tunnel looks out on a `desert`, not a `beach`")
-    if not {"beach", "desert", "tunnel"} & set(types.values()):
-        k.fail("set", "the scene needs ground: `beach`, `desert` or `tunnel`")
+    if not set(GROUND) & set(types.values()):
+        k.fail("set", "the scene needs ground: `beach`, `desert`, `tunnel` or `club_shell`")
+    if "club_shell" in types.values() and set(GROUND[:3]) & set(types.values()):
+        k.fail("set", "a `club_shell` is closed, so leave out `beach`, `desert` and `tunnel`")
     air = k.fields("atmosphere", recipe["atmosphere"], C.ATMOSPHERE)
     if k.faults:
         raise Wrong(k.faults)

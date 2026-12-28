@@ -1,6 +1,7 @@
 """Photo-to-scene loop without Blender or the network: pixel geometry, recipe checks, spending cap and the loop itself."""
 
 import json
+import math
 import tempfile
 import unittest
 from pathlib import Path
@@ -35,15 +36,36 @@ def sample(f: C.Field, mats: dict):
 
 
 def every_part(env: str) -> dict:
-    """Recipe with one of every part (and material kind) that can stand in a `beach` or a `tunnel` scene."""
+    """Recipe with one of every part (and material kind) that can stand in a `beach`, `tunnel` or `club` scene."""
     from scene_gen.photo.recipe import NEEDS
 
     indoor = {"tunnel", "window", "floor", "desert"} | {k for k, v in NEEDS.items() if v in ("tunnel", "desert")}
+    club = {"club_shell", "ring_chandelier", "stage_lights", "crystal_column", "bulb_chandelier", "balcony", "soffit", "drum", "column", "slat_wall", "stage_screens", "club_bar", "dj_booth", "banquette", "crowd", "haze"}
     mats, things = {}, {}
     for t, (_, fields) in {**C.STRUCTURE, **C.ITEMS}.items():
-        if (t in indoor) == (env == "tunnel"):
+        if ("club" if t in club else "tunnel" if t in indoor else "beach") == env:
             things[t] = dict(type=t, **{k: sample(f, mats) for k, f in fields.items() if k != "variant"})
-    if env == "tunnel":
+    if env == "club":
+        path = [[-8, 14], [-6, 6], [0, 3], [6, 6], [8, 14]]
+        things["club_shell"].update(center=[0, 12], radius=[14, 18], wall_top=9)
+        things["balcony"].update(path=path, z=3.5)
+        things["soffit"].update(path=[[5, 22], [-5, 22]], led_z=[6, 6.5])
+        things["ring_chandelier"].update(center=[0, 13], z=6, rings=[dict(inner=2, outer=2.6), dict(inner=1, outer=1.5)], heads=[dict(radius=2.3, count=8, beam=dict(color=[0.1, 0.3, 1.0]))])
+        things["stage_lights"].update(at=[[-3, 18, 6], [3, 18, 6]], aim=[0, 12, 0], beam=dict(color=[1.0, 0.1, 0.4]))
+        things["crystal_column"].update(center=[0, 13], z=6.5, top=9)
+        things["bulb_chandelier"].update(center=[-6, 16], z=5)
+        things["drum"].update(center=[-6, 16], z=6)
+        things["column"].update(center=[6, 18], z=[0, 6])
+        things["slat_wall"].update(center=[7, 22], size=[4, 2.5])
+        things["stage_screens"].update(center=[0, 27], z=6, widths=[10, 9, 7], pitch=0.9, lights=[[-2, 0.2], [2, 0.2]])
+        things["club_bar"].update(center=[0, 25])
+        things["dj_booth"].update(center=[0, 18])
+        things["banquette"].update(center=[-5, 12])
+        things["crowd"].update(area=[[-4, 9], [4, 9], [4, 17], [-4, 17]], count=30, look=[0, 18], keep_out=[dict(center=[0, 18], radius=2)])
+        del things["crowd"]["line"]
+        things["crowd_2"] = dict(type="crowd", line=path, z=3.5, count=12, look=[0, 18])
+        things["haze"].update(x=[-14, 14], y=[-6, 30], z=[0, 14])
+    elif env == "tunnel":
         things["tunnel"].update(back=dict(left=[-6, -4], right=[6, -4], apex=6, spring=2), window=dict(left=[-5, 16], right=[5, 16], apex=5, spring=1.5))
         things["rock_tower"]["center"], things["dome"]["center"] = [2, 60], [-5, 90]
         for k in ("pipe_run", "pipe_riser", "pipe_loop", "cables"):
@@ -87,8 +109,6 @@ class Recipe(unittest.TestCase):
         for horizon in (150, 357, 600):
             v = View(dict(horizon=horizon, focal=688, eye=1.7), W, H)
             for x, y in ((0, 3), (-2, 6), (5, 20)):  # project a floor point like Blender's camera does, then go back
-                import math
-
                 c, s = math.cos(v.pitch), math.sin(v.pitch)
                 depth, up = y * c - 1.7 * s, -y * s - 1.7 * c
                 u, w = W / 2 + 688 * x / depth, H / 2 - 688 * up / depth
@@ -131,10 +151,31 @@ class Recipe(unittest.TestCase):
         self.assertIn("deck", r["set"])
 
     def test_every_part_can_be_described(self):
-        for env in ("beach", "tunnel"):
+        for env in ("beach", "tunnel", "club"):
             resolve(every_part(env), W, H)
-        for word in ("mirror_ball", "pachira_aquatica_01", "top_px"):
+        for word in ("mirror_ball", "ring_chandelier", "pachira_aquatica_01", "top_px"):
             self.assertIn(word, C.guide())
+
+    def test_points_at_another_height(self):
+        v = View(dict(horizon=357, focal=688, eye=5.8), W, H)
+        for x, y, z in ((-4, 12, 3.8), (3, 9, 7.5)):  # below and above the viewer
+            c, s = math.cos(v.pitch), math.sin(v.pitch)
+            depth, up = y * c + (z - 5.8) * s, -y * s + (z - 5.8) * c
+            got = v.level(W / 2 + 688 * x / depth, H / 2 - 688 * up / depth, z)
+            self.assertAlmostEqual(got[0], x, 6)
+            self.assertAlmostEqual(got[1], y, 6)
+        self.assertRaises(ValueError, v.level, 400, 500, 7.5)
+
+    def test_club_rules(self):
+        r = every_part("club")
+        r["set"]["haze"]["z"] = [5, 1]
+        r["set"]["crowd"]["line"] = [[0, 5], [1, 6]]
+        r["set"]["ring_chandelier"]["rings"] = [dict(inner=2, outer=1)]
+        r["set"]["balcony"]["path"] = [{"px": [100, 100], "z": 1.0}, [0, 5]]
+        r["set"]["sand"] = small()["set"]["ground"]
+        text = self.faults(r)
+        for word in ("haze.z", "either `area` or `line`", "rings[0]", "balcony.path[0]", "is closed"):
+            self.assertIn(word, text)
 
     def test_answers_with_text_around_them(self):
         self.assertEqual(read_answer('Here:\n```json\n{"done": true}\n```')["done"], True)
@@ -156,6 +197,16 @@ class FakeClient:
         cm = mock.MagicMock()
         cm.__enter__.return_value.get_final_message.return_value = r
         return cm
+
+
+class Render(unittest.TestCase):
+    def test_a_failure_must_happen_twice(self):
+        good, bad = (SimpleNamespace(stdout=s, stderr="") for s in ("DONE built", "RuntimeError: no ray hit anything"))
+        for results, fault in (([bad, good], False), ([bad, bad], True)):
+            with tempfile.TemporaryDirectory() as d, mock.patch.object(R, "blender", return_value="blender"), mock.patch.object(R.subprocess, "run", side_effect=results) as called:
+                (Path(d) / "image.png").touch()
+                self.assertEqual("no ray hit" in R.render({}, Path(d), 1, 1), fault)
+                self.assertEqual(called.call_count, 2)
 
 
 class Loop(unittest.TestCase):

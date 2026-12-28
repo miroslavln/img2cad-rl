@@ -26,9 +26,17 @@ from scene_gen.scene import Scene  # noqa: E402
 def look_through(cam_ob, width, height, step):
     """Cast one ray per `step` pixels; returns the element index and distance seen by each."""
     deps = bpy.context.evaluated_depsgraph_get()
-    verts, tris, owner, n = [], [], [], 0
+    trees, verts, tris, owner, n, size = [], [], [], [], 0, 0
+
+    def plant():  # several search trees: one for a crowded scene would need gigabytes at once
+        nonlocal n, size
+        if verts:
+            trees.append((BVHTree.FromPolygons(np.concatenate(verts).tolist(), np.concatenate(tris).tolist(), all_triangles=True), np.concatenate(owner)))
+        verts.clear(), tris.clear(), owner.clear()
+        n = size = 0
+
     to_cam, ahead = Matrix.Translation(-cam_ob.location), cam_ob.rotation_euler.to_matrix() @ V((0, 0, -1))
-    for o in bpy.context.scene.objects:  # one search tree for the whole scene: Scene.ray_cast slows down with every object
+    for o in bpy.context.scene.objects:  # own search trees: Scene.ray_cast slows down with every object
         if o.type not in ("MESH", "CURVE") or o.get("see_through"):
             continue
         if max((to_cam @ (o.matrix_world @ V(c))).dot(ahead) for c in o.bound_box) < 0:  # wholly behind the viewer
@@ -45,8 +53,10 @@ def look_through(cam_ob, width, height, step):
         owner.append(np.full(len(tris[-1]), o.get("segment", 0), np.uint8))
         n += len(verts[-1])
         ev.to_mesh_clear()
-    owner = np.concatenate(owner)
-    tree = BVHTree.FromPolygons(np.concatenate(verts).tolist(), np.concatenate(tris).tolist(), all_triangles=True)
+        size += len(tris[-1])
+        if size > 1_000_000:
+            plant()
+    plant()
     f = cam_ob.data.lens / 36 * width
     rot, pos = cam_ob.rotation_euler.to_matrix(), cam_ob.location
     h, w = height // step, width // step
@@ -54,9 +64,12 @@ def look_through(cam_ob, width, height, step):
     for j in range(h):
         for i in range(w):
             d = rot @ V((((i + 0.5) * step - width / 2) / f, (height / 2 - (j + 0.5) * step) / f, -1)).normalized()
-            _, _, k, far = tree.ray_cast(pos, d)
-            if k is not None:
-                seg[j, i], dist[j, i] = owner[k], far
+            for tree, names in trees:
+                _, _, k, far = tree.ray_cast(pos, d)
+                if k is not None and far < dist[j, i]:
+                    seg[j, i], dist[j, i] = names[k], far
+    if not np.isfinite(dist).any():
+        raise RuntimeError("no ray hit anything: the view is empty or there was too little memory")
     return seg, dist
 
 
@@ -117,7 +130,8 @@ def main():
         ys, xs = np.where(seg == i)
         if i and len(xs):
             labels.append(dict(id=name, segment=i, share=round(float(len(xs) / seg.size), 4), bbox=[int(v) * 4 for v in (xs.min(), ys.min(), xs.max() + 1, ys.max() + 1)], nearest_m=round(float(dist[seg == i].min()), 2)))
-    hidden = [n for i, n in enumerate(b.names) if i and not (seg == i).any()]
+    clear = {o.get("segment") for o in bpy.data.objects if o.get("see_through")}  # haze is not something to look for
+    hidden = [n for i, n in enumerate(b.names) if i and i not in clear and not (seg == i).any()]
     (out / "labels.json").write_text(json.dumps(dict(visible=labels, hidden=hidden), indent=1), encoding="utf-8")
     im = bpy.data.images.new("segments", seg.shape[1], seg.shape[0], is_data=True)
     px = np.ones((*seg.shape, 4), np.float32)
