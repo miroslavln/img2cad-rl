@@ -444,6 +444,110 @@ def marble(color, vein, slab):
     return build
 
 
+def artwork(name, coat=0.6, relief=None, tint=None):
+    """Picture painted by scene_gen/art.py, mapped by UV, under varnish or glass (`coat`)."""
+    def build(n, l, b):
+        path = TEX.parent / "art" / f"{name}.jpg"
+        if not path.exists():
+            raise FileNotFoundError("missing picture: run  python -m scene_gen.art")
+        im, uv = n.new("ShaderNodeTexImage"), n.new("ShaderNodeUVMap")
+        im.image = bpy.data.images.load(str(path), check_existing=True)
+        l.new(uv.outputs[0], im.inputs[0])
+        l.new(times(n, l, im.outputs["Color"], tint) if tint else im.outputs["Color"], b.inputs["Base Color"])
+        b.inputs["Coat Weight"].default_value, b.inputs["Coat Roughness"].default_value = coat, 0.06
+        if relief:
+            bump(n, l, b, scan(n, l, relief, 0.5, "disp"), 0.7, 0.004)
+            b.inputs["Sheen Weight"].default_value = 0.25
+    return build
+
+
+def old_mirror(n, l, b):
+    """Silvered glass, slightly wavy, with dark foxing here and there."""
+    spots, _ = noise_ramp(n, l, 2.2, [(0.62, (1, 1, 1)), (0.7, (0.5, 0.47, 0.42)), (0.76, (0.1, 0.09, 0.08))], 12, 0.8)
+    l.new(times(n, l, spots.outputs[0], (0.86, 0.85, 0.8)), b.inputs["Base Color"])
+    r, tx = noise_ramp(n, l, 1.3, [(0.5, (0.015,) * 3), (0.85, (0.2,) * 3)], 8, 0.7)
+    l.new(r.outputs[0], b.inputs["Roughness"])
+    b.inputs["Metallic"].default_value = 1.0
+
+
+def velvet(color):
+    """Pile that is dark face-on and bright at grazing angles, with brushed patches."""
+    def build(n, l, b):
+        nap, _ = noise_ramp(n, l, 5, [(0.32, (0.55, 0.5, 0.5)), (0.55, (1, 1, 1)), (0.75, (1.5, 1.4, 1.35))], 6, 0.6)
+        bw, k = n.new("ShaderNodeRGBToBW"), n.new("ShaderNodeMapRange")
+        l.new(scan(n, l, "velour_velvet", 0.35), bw.inputs[0])
+        l.new(bw.outputs[0], k.inputs[0])
+        k.inputs["From Max"].default_value, k.inputs["To Min"].default_value, k.inputs["To Max"].default_value = 0.4, 0.6, 1.3
+        l.new(times(n, l, times(n, l, color, nap.outputs[0]), k.outputs[0]), b.inputs["Base Color"])
+        b.inputs["Sheen Weight"].default_value, b.inputs["Sheen Roughness"].default_value = 0.9, 0.35
+        b.inputs["Sheen Tint"].default_value = (*(min(1, c * 3 + 0.12) for c in color), 1)
+        bump(n, l, b, scan(n, l, "velour_velvet", 0.35, "disp"), 0.5, 0.002)
+    return build
+
+
+def damask(color):
+    """Pressed linen with a woven flower pattern that shows only in the shine, and faint ironing creases."""
+    def build(n, l, b):
+        bw, r = n.new("ShaderNodeRGBToBW"), n.new("ShaderNodeMapRange")
+        l.new(scan(n, l, "floral_jacquard", 0.45), bw.inputs[0])
+        l.new(bw.outputs[0], r.inputs[0])
+        r.inputs["From Max"].default_value, r.inputs["To Min"].default_value, r.inputs["To Max"].default_value = 0.25, 0.92, 1.04
+        l.new(times(n, l, color, r.outputs[0]), b.inputs["Base Color"])
+        b.inputs["Sheen Weight"].default_value = 0.2
+        b.inputs["Subsurface Weight"].default_value, b.inputs["Subsurface Scale"].default_value = 0.12, 0.01
+        bump(n, l, b, scan(n, l, "floral_jacquard", 0.45, "disp"), 0.25, 0.0015)
+    return build
+
+
+def see_through(color, frost=0.0):
+    """Clear or frosted glass that lets light pass to what is behind, without slow caustics."""
+    def build(n, l, b):
+        o = next(x for x in n if x.type == "OUTPUT_MATERIAL")
+        b.inputs["Transmission Weight"].default_value, b.inputs["IOR"].default_value, b.inputs["Roughness"].default_value = 1.0, 1.45, frost
+        b.inputs["Base Color"].default_value = (*color, 1)
+        path, clear, mix, both = n.new("ShaderNodeLightPath"), n.new("ShaderNodeBsdfTransparent"), n.new("ShaderNodeMixShader"), n.new("ShaderNodeMath")
+        both.operation = "MAXIMUM"
+        l.new(path.outputs["Is Shadow Ray"], both.inputs[0])
+        l.new(path.outputs["Is Diffuse Ray"], both.inputs[1])
+        clear.inputs[0].default_value = (*(0.93 * c for c in color), 1)
+        l.new(both.outputs[0], mix.inputs[0])
+        l.new(b.outputs[0], mix.inputs[1])
+        l.new(clear.outputs[0], mix.inputs[2])
+        l.new(mix.outputs[0], o.inputs["Surface"])
+    return build
+
+
+def pane(color, frost, index=1.45):
+    """Single sheet of window glass: a faint reflection over clear or milky light."""
+    def build(n, l, b):
+        o = next(x for x in n if x.type == "OUTPUT_MATERIAL")
+        mix, clear, fr = n.new("ShaderNodeMixShader"), n.new("ShaderNodeBsdfTransparent" if not frost else "ShaderNodeBsdfTranslucent"), n.new("ShaderNodeFresnel")
+        clear.inputs["Color"].default_value = (*color, 1)
+        b.inputs["Metallic"].default_value, b.inputs["Roughness"].default_value, b.inputs["Base Color"].default_value = 1.0, 0.35 if frost else 0.0, (1, 1, 1, 1)
+        geo, ior = n.new("ShaderNodeNewGeometry"), n.new("ShaderNodeMapRange")  # the same reflection from both sides of the sheet
+        ior.inputs["To Min"].default_value, ior.inputs["To Max"].default_value = index, 1 / index
+        l.new(geo.outputs["Backfacing"], ior.inputs[0])
+        l.new(ior.outputs[0], fr.inputs["IOR"])
+        l.new(fr.outputs[0], mix.inputs[0])
+        l.new(clear.outputs[0], mix.inputs[1])
+        l.new(b.outputs[0], mix.inputs[2])
+        l.new(mix.outputs[0], o.inputs["Surface"])
+    return build
+
+
+def lampshade(color, power):
+    """Lit parchment: brighter near the bulb, seen from outside."""
+    def build(n, l, b):
+        tc, sep, r = n.new("ShaderNodeTexCoord"), n.new("ShaderNodeSeparateXYZ"), n.new("ShaderNodeLayerWeight")
+        k = n.new("ShaderNodeMapRange")
+        r.inputs[0].default_value = 0.4
+        l.new(r.outputs["Facing"], k.inputs[0])
+        k.inputs["To Min"].default_value, k.inputs["To Max"].default_value = power, power * 0.45
+        b.inputs["Emission Color"].default_value = (*color, 1)
+        l.new(k.outputs[0], b.inputs["Emission Strength"])
+    return build
+
+
 def bindings(n, l, b):
     """Leather and cloth book covers; reads the face attributes `tone`, `gilt` and `cloth` of the book meshes."""
     tone, info, hsv = n.new("ShaderNodeAttribute"), n.new("ShaderNodeObjectInfo"), n.new("ShaderNodeHueSaturation")
