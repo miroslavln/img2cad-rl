@@ -448,7 +448,7 @@ def string_lights(sc, e):
     """Bulbs on sagging wires between points given as x, y and height above the ground or deck."""
     pts = [V((x, y, sc.base(x, y) + h)) for x, y, h in e["points"]]
     names = e["material"] if isinstance(e["material"], list) else [e["material"]]
-    bulbs = [sc.once(("BulbMesh", n), lambda n=n: _bulb(sc.mat(n))) for n in names]
+    bulbs = [sc.once(("BulbMesh", n), lambda n=n: bulb_mesh(sc.mat(n))) for n in names]
     for a, b in zip(pts, pts[1:]):
         n = max(6, int((b - a).length / e["spacing"]))
         q = [a.lerp(b, i / n) - V((0, 0, 4 * e["sag"] * (i / n) * (1 - i / n))) for i in range(n + 1)]
@@ -457,13 +457,19 @@ def string_lights(sc, e):
             o = bpy.data.objects.new("Bulb", bulbs[i % len(bulbs)])
             o.location = c - V((0, 0, 0.06))
             T.collection("Lights").objects.link(o)
+            if e.get("cast") and i % 3 == 0:  # after dark some of them light up what is near
+                d = bpy.data.lights.new("BulbLight", "POINT")
+                d.energy, d.color, d.shadow_soft_size = e["cast"], sc.color(names[i % len(names)]), 0.03
+                q_ = bpy.data.objects.new("BulbLight", d)
+                q_.location, q_.visible_camera, q_.visible_glossy = c - V((0, 0, 0.1)), False, False
+                T.collection("Lights").objects.link(q_)
             T.cylinder("Socket", c + V((0, 0, 0.004)), c - V((0, 0, 0.035)), 0.013, sc.dark, "Lights", n=8)
     if e["poles"]:
         for p, (x, y, h) in zip(pts, e["points"]):
             T.cylinder("LightPole", p - V((0, 0, h + 0.4)), p + V((0, 0, 0.05)), 0.035, sc.dark, "Beach", n=12)
 
 
-def _bulb(mat):
+def bulb_mesh(mat):
     b, me = bmesh.new(), bpy.data.meshes.new("Bulb")
     bmesh.ops.create_icosphere(b, subdivisions=2, radius=0.024)
     b.to_mesh(me)

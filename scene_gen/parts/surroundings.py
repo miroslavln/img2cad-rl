@@ -5,7 +5,7 @@ import math
 import bpy
 from mathutils import Matrix, noise
 
-from scene_gen.parts.beach import blocks, place, shape, umbrella
+from scene_gen.parts.beach import blocks, bulb_mesh, place, shape, umbrella
 from scene_gen.parts.venue import lathe, put_model, stool_mesh
 from scene_gen.scene import T, V, part
 
@@ -35,6 +35,22 @@ def rails(length, height, n):
     """Boxes of a timber railing along local x."""
     k = max(1, round(length / 1.45))
     return [(length * i / k - 0.035, length * i / k + 0.035, -0.035, 0.035, -0.25, height) for i in range(k + 1)] + [(0, length, 0.035, 0.06, height * (j + 0.8) / (n + 0.4) - 0.05, height * (j + 0.8) / (n + 0.4) + 0.05) for j in range(n)] + [(-0.04, length + 0.04, -0.07, 0.07, height, height + 0.035)]
+
+
+def braced(sc, length, height, mat, m, fairy=None):
+    """Railing with slanted struts between two rails; `fairy` is the material of tiny lights along its top."""
+    k = max(1, round(length / 1.45))
+    w = length / k
+    blocks("BracedRail", [(-0.04, length + 0.04, -0.05, 0.05, height - 0.04, height + 0.03), (-0.04, length + 0.04, -0.035, 0.035, 0.04, 0.12)] + [(w * i - 0.035, w * i + 0.035, -0.035, 0.035, -0.25, height) for i in range(k + 1)], mat, m, "Venue", 0.004)
+    for i in range(k):
+        a, b = V((w * i, 0, 0.1 if i % 2 else height - 0.05)), V((w * (i + 1), 0, height - 0.05 if i % 2 else 0.1))
+        blocks("Strut", [(0, (b - a).length, -0.028, 0.028, -0.038, 0.038)], mat, m @ Matrix.Translation(a) @ (b - a).to_track_quat("X", "Z").to_matrix().to_4x4(), "Venue", 0.004)
+    if fairy:
+        me = sc.once(("BulbMesh", fairy), lambda: bulb_mesh(sc.mat(fairy)))
+        for i in range(int(length / 0.11)):
+            o = bpy.data.objects.new("Fairy", me)
+            o.matrix_world = m @ Matrix.Translation((0.11 * i, 0.06, height + 0.02 - 0.03 * math.sin(math.pi * (0.11 * i % w) / w))) @ Matrix.Scale(0.42, 4)
+            T.collection("Lights").objects.link(o)
 
 
 @part
@@ -104,7 +120,23 @@ def beach_house(sc, e):
     for q in e.get("props", []):  # models standing in or on the house, in its own coordinates
         put_model(sc, q["asset"], m @ Matrix.Translation(q["at"]) @ Matrix.Rotation(q.get("yaw", 0.0), 4, "Z") @ Matrix.Rotation(q.get("tilt", 0.0), 4, "X") @ Matrix.Scale(q.get("scale", 1.0), 4), q.get("pieces"), q.get("tint"))
     # terrace: railing, parasols, tables, outside stair
-    blocks("TerraceRailing", rails(lx + 0.2, 0.98, 3), frame, m @ Matrix.Translation((-x - 0.1, y + 0.2, h)), "Venue", 0.004)
+    front = m @ Matrix.Translation((-x - 0.1, y + 0.2, h))
+    if e.get("braced"):
+        braced(sc, lx + 0.2, 0.98, frame, front, e.get("fairy"))
+    else:
+        blocks("TerraceRailing", rails(lx + 0.2, 0.98, 3), frame, front, "Venue", 0.004)
+    if e.get("flood"):  # coloured floodlights turned up at the railing
+        k = round(lx / 1.6)
+        for i in range(k):
+            q = -x + lx * (i + 0.5) / k
+            put("FloodBar", [(q - 0.12, q + 0.12, y + 0.42, y + 0.47, h - 0.1, h - 0.05)], sc.dark)
+            sc.lamp("Flood", m @ V((q, y + 0.75, h - 0.1)), e["flood_power"], sc.color(e["flood"]), 0.5, m @ V((q, y + 0.15, h + 0.6)))
+    if e.get("counter_glow"):  # strip of light under the edge of the counter top
+        put("CounterGlow", [(c0, c1, cy + 0.075, cy + 0.095, 1.015, 1.036)], sc.mat(e["counter_glow"]), 0)
+    for i, name in enumerate(e.get("shelf_glow") or []):  # lit panels behind the bottles
+        w = (split - c0) / len(e["shelf_glow"])
+        put("ShelfGlow", [(c0 + w * i + 0.02, c0 + w * (i + 1) - 0.02, -y + 0.029, -y + 0.034, z, z + 0.33) for z in (1.15, 1.52, 1.89)], sc.mat(name), 0)
+        sc.lamp("ShelfLamp", m @ V((c0 + w * (i + 0.5), -y + 0.5, 2.25)), 14, sc.color(name), 1.2, m @ V((c0 + w * (i + 0.5), cy, 1.0)))
     for s in (-1, 1):
         blocks("TerraceRailing", rails(ly + 0.2, 0.98, 3), frame, m @ Matrix.Translation((s * (x + 0.08), -y, h)) @ Matrix.Rotation(math.pi / 2, 4, "Z"), "Venue", 0.004)
     for i in range(e["parasols"]):

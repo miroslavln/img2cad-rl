@@ -1,6 +1,7 @@
-"""Recipe for one public photo of the Cubo beach bar in Varna: python -m scene_gen.recipes.cubo OUT.json
+"""Recipe for one public photo of the Cubo beach bar in Varna: python -m scene_gen.recipes.cubo OUT.json [night [bar|back]]
 
 Positions were measured in the photo (911 x 683 px as viewed) with a level-horizon camera 1.62 m above the deck.
+The night follows videos made there after dark: `bar` looks along the counter, `back` from the sand towards the building behind.
 """
 
 import math
@@ -24,7 +25,20 @@ def at(u, d):
     return [(u - W / 2) / FOCAL * d, d]
 
 
-def recipe() -> dict:
+def after_dark(items) -> list:
+    """Lamps under the parasols, candles on the tables and a tree by the building behind."""
+    straw = [e["center"] for e in items if e["type"] == "parasol" and e["umbrella"]["kind"] == "thatch"]
+    tables = [e for e in items if e["type"] == "table"]
+    canvas = [e["center"] for e in items if e["type"] in ("table", "parasol") and (e.get("umbrella") or {}).get("kind") == "market"]
+    return [
+        dict(type="lamps", at=[[x, y, 1.95] for x, y in straw], radius=0.07, power=170, material="straw_lamp"),
+        dict(type="lamps", at=[[e["center"][0] + 0.12, e["center"][1] - 0.1, e["height"] + 0.04] for e in tables], radius=0.022, power=4, material="candle"),
+        dict(type="lamps", at=[[x + 0.1, y, 1.9] for x, y in canvas], radius=0.04, power=22, material="straw_lamp"),
+        dict(type="tree", center=[7.4, -4.1], height=4.2, width=3.0, leaves="tree_leaf", bark="pine_bark"),
+    ]
+
+
+def recipe(night: bool = False, view: str = "") -> dict:
     canvas = lambda r, h, **k: dict(kind="market", radius=r, height=h, pole="wood_dark", materials=["canvas_cream"], vent=True, drop=0.27, **k)
     straw = dict(kind="thatch", radius=1.35, height=2.35, pole="wood_grey", materials=["straw"])
     stool = lambda p, yaw=0.0: dict(type="bar_stool", center=p, yaw=yaw, height=0.76, material="wood_stool")
@@ -52,7 +66,7 @@ def recipe() -> dict:
         dict(type="model", asset="pachira_aquatica_01", pieces=["pachira_aquatica_01_bark_c", "pachira_aquatica_01_leaves_c"], center=at(205, 9.3), yaw=2.0, scale=[1.5] * 3),
         # right: grass, bar building with a terrace on top
         dict(type="grass_clump", center=at(915, 4.2), radius=0.42, height=1.6, blades=2600, material="grass"),
-        dict(type="beach_house", center=[10.6, 16.2], yaw=math.pi / 2 - 0.227, size=[14.0, 5.0], height=2.65, frame="paint_white", cladding="wood_dark", wood="wood_grey", seat="wood_stool", shade="straw", strip="bulb_warm", stools=8, parasols=4, umbrella=canvas(1.35, 2.35), stairs=True, glow=90, props=house),
+        dict(type="beach_house", center=[10.6, 16.2], yaw=math.pi / 2 - 0.227, size=[14.0, 5.0], height=2.65, frame="paint_white", cladding="wood_dark", wood="wood_grey", seat="wood_stool", shade="straw", strip="bulb_warm", stools=8, parasols=4, umbrella=canvas(1.35, 2.35), stairs=True, braced=True, props=house, **(dict(fairy="fairy", flood="flood_red", flood_power=30, glow=240, counter_glow="led_warm", shelf_glow=["led_blue", "led_white"]) if night else dict(glow=90))),
         # behind: plants, cool box, board, chairs towards the sea
         dict(type="model", asset="pachira_aquatica_01", pieces=["pachira_aquatica_01_bark_c", "pachira_aquatica_01_leaves_c"], center=at(498, 17), yaw=0.0, scale=[1.4] * 3),
         dict(type="model", asset="potted_plant_02", center=at(476, 14.5), yaw=0.5, scale=[1.3] * 3), dict(type="grass_clump", center=at(604, 16), radius=0.45, height=1.3, blades=350, material="grass"),
@@ -90,11 +104,15 @@ def recipe() -> dict:
         dict(type="block", center=[-5.6, 1.2], yaw=0.0, size=[0.14, 0.14, 2.6], material="wood_dark"), dict(type="block", center=[2.4, -1.4], yaw=0.0, size=[0.14, 0.14, 2.6], material="wood_dark"), dict(type="block", center=[-5.6, -0.8], yaw=0.0, size=[0.14, 0.14, 2.6], material="wood_dark"),
         # overhead: awning edge, bulbs, mirror ball
         dict(type="block", center=[-1.6, 0.35], yaw=-0.18, size=[9.0, 3.4, 0.12], z=2.6, material="awning"),
-        dict(type="string_lights", points=[[2.12, 3.2, 3.03], [-2.3, 9.0, 3.2]], sag=0.17, spacing=0.42, poles=False, material=["bulb_green", "bulb_red", "bulb_yellow", "bulb_blue"]),
-        dict(type="string_lights", points=[[-0.68, 2.94, 3.0], [-3.47, 9.2, 3.0]], sag=0.12, spacing=0.42, poles=False, material=["bulb_red", "bulb_yellow", "bulb_red", "bulb_blue", "bulb_green"]),
-        dict(type="string_lights", points=[[0.18, 14.0, 3.0], [6.3, 10.7, 3.0]], sag=0.15, spacing=0.4, poles=False, material=["bulb_green", "bulb_red", "bulb_yellow", "bulb_blue"]),
+        dict(type="string_lights", points=[[2.12, 3.2, 3.03], [-2.3, 9.0, 3.2]], sag=0.17, spacing=0.42, poles=False, cast=9 if night else 0, material=["bulb_green", "bulb_red", "bulb_yellow", "bulb_blue"]),
+        dict(type="string_lights", points=[[-0.68, 2.94, 3.0], [-3.47, 9.2, 3.0]], sag=0.12, spacing=0.42, poles=False, cast=9 if night else 0, material=["bulb_red", "bulb_yellow", "bulb_red", "bulb_blue", "bulb_green"]),
+        dict(type="string_lights", points=[[0.18, 14.0, 3.0], [6.3, 10.7, 3.0]], sag=0.15, spacing=0.4, poles=False, cast=9 if night else 0, material=["bulb_green", "bulb_red", "bulb_yellow", "bulb_blue"]),
         dict(type="mirror_ball", at=[*at(736, 4.0), 2.475], radius=0.225, hang=0.2),
+        # the long white building behind the deck
+        dict(type="lantern_gallery", center=[1.0, -7.3], yaw=0.0, size=[27.0, 4.2], heights=[3.0, 2.6], wall="wall_white", inside="wood_dark", window="led_window" if night else "window_day", warm="bulb_warm", colors=["bulb_red", "bulb_yellow", "bulb_green", "bulb_blue", "bulb_warm"], lanterns=64, power=9 if night else 0, glow=60 if night else 0),
     ]
+    if night:
+        items += after_dark(items)
     structure = [
         dict(type="deck", center=[0.5, 0.4], yaw=math.pi / 2, size=[7.0, 16.0], height=DECK, plank=0.115, steps_at=0.0, material="deck_wood"),
         dict(type="deck", center=[0.5, 6.1], yaw=0.0, size=[16.0, 4.4], height=DECK, plank=0.115, steps_at=0.0, material="deck_wood"),
@@ -112,16 +130,33 @@ def recipe() -> dict:
         "sand": dict(kind="beach_sand", tint=(1.75, 1.6, 1.36), trampled=0.8, outdoor=True), "hills": dict(kind="scrub", color=(0.07, 0.09, 0.035), outdoor=True), "sea_water": dict(kind="sea", color=(0.03, 0.26, 0.36), deep=(0.005, 0.1, 0.3), foam=0.35, rough=0.05, outdoor=True),
         "bulb_warm": dict(kind="glow", color=(1.0, 0.62, 0.28), power=3.0), "bulb_red": dict(kind="glow", color=(0.75, 0.03, 0.015), power=0.15), "bulb_green": dict(kind="glow", color=(0.01, 0.3, 0.12), power=0.15), "bulb_yellow": dict(kind="glow", color=(0.85, 0.5, 0.03), power=0.15), "bulb_blue": dict(kind="glow", color=(0.01, 0.09, 0.45), power=0.15),
     }
+    materials["wall_white"] = dict(kind="scan", texture="white_stucco", tint=(0.86, 0.85, 0.82), tile=2.0, depth=0.01, strength=0.6)
+    materials["window_day"] = dict(kind="glow", color=(0.05, 0.055, 0.06), power=0.02)
+    glow = lambda color, power: dict(kind="glow", color=color, power=power)
+    if night:
+        materials.update(
+            bulb_red=glow((1.0, 0.025, 0.012), 9), bulb_green=glow((0.01, 0.8, 0.16), 6), bulb_yellow=glow((1.0, 0.42, 0.02), 8), bulb_blue=glow((0.02, 0.1, 1.0), 14), bulb_warm=glow((1.0, 0.55, 0.2), 9),
+            fairy=glow((0.85, 0.92, 1.0), 9), flood_red=glow((1.0, 0.008, 0.012), 5), led_warm=glow((1.0, 0.68, 0.22), 9), led_blue=glow((0.08, 0.32, 1.0), 2.2), led_white=glow((0.95, 0.95, 0.85), 1.5), led_window=glow((0.4, 0.8, 1.0), 0.9), straw_lamp=glow((1.0, 0.45, 0.12), 9), candle=glow((1.0, 0.5, 0.14), 9))
     atmosphere = dict(sky=[(0.55, 0.78, 1.0), (0.16, 0.42, 0.98), (0.04, 0.19, 0.75)], sky_power=1.0, sky_light=(0.6, 0.61, 0.6), clouds=0.3, cloud_color=(1.0, 1.0, 1.0), haze=(0.6, 0.74, 0.88), haze_distance=3500, dust=0.2, dust_top=20,
                       sun=dict(azimuth=-2.78, elevation=0.87, power=7.5, color=(1.0, 0.94, 0.83), angle=0.012), lamps=[],
                       finish=dict(fstop=5.6, focus=6.0, bloom=0.12, vignette=0.22))
+    if night:
+        spot = lambda name, at_, target, power, color, size=0.3: dict(name=name, at=at_, target=target, power=power, color=color, size=size)
+        lamps = [spot("Mast", [*at(853, 14.0), 4.5], [1.5, 8.5, 0], 420, (1.0, 0.82, 0.6)), spot("Mast", [-5.2, 0.6, 3.6], [-1.0, 7.0, 0], 300, (1.0, 0.72, 0.42)), spot("GalleryFlood", [-1.5, -4.6, 5.9], [-0.5, 6.0, 0], 420, (0.9, 0.95, 1.0)),
+                 spot("Violet", [2.6, 12.6, 3.2], [2.2, 14.5, 0], 90, (0.55, 0.06, 1.0), 0.5), spot("TreeGreen", [6.8, -3.2, 0.5], [7.4, -4.0, 3.6], 90, (0.15, 1.0, 0.12)), spot("PineWarm", [-3.0, 5.0, 0.4], [-4.0, 6.1, 2.8], 40, (1.0, 0.6, 0.25)), spot("BallSpot", [-1.2, 1.2, 2.5], [*at(736, 4.0), 2.6], 70, (1.0, 0.95, 0.9), 0.1),
+                 *[spot("Promenade", [x, -12.5, 4.6], [x, -12.5, 0], 60, (1.0, 0.66, 0.3)) for x in (-24, -12, 12, 24)]]
+        atmosphere = dict(sky=[(0.016, 0.022, 0.042), (0.009, 0.014, 0.032), (0.003, 0.005, 0.014)], sky_power=1.0, clouds=0.0, haze=(0.003, 0.0045, 0.009), haze_distance=3500, dust=0.0, dust_top=20,
+                          sun=dict(azimuth=-0.6, elevation=0.6, power=0.012, color=(0.6, 0.75, 1.0), angle=0.02), lamps=lamps, finish=dict(fstop=4.0, focus=8.0, bloom=0.4, vignette=0.2))
     for i, e in enumerate(items):
         e["id"] = f"{e['type']}_{i:02d}"
     for i, e in enumerate(structure):
         e["id"] = f"{e['type']}{i}"
     camera = dict(position=[0.0, 0.0, EYE + DECK], yaw=0.0, pitch=math.atan((HORIZON - H / 2) / FOCAL), lens_mm=FOCAL / W * 36)
+    if view:
+        place, target, lens = {"bar": ((4.3, 11.2), (8.3, 19.0), 22.0), "back": ((5.6, 8.0), (2.6, -6.0), 22.0)}[view]
+        camera = dict(position=[*place, 1.62 + DECK], yaw=math.atan2(target[0] - place[0], target[1] - place[1]), pitch=0.06, lens_mm=lens)
     return r3(dict(version=2, env="photo", seed=1, attempt=0, image=[1280, 960], camera=camera, materials=used_materials(materials, structure, items), structure=structure, items=items, atmosphere=atmosphere))
 
 
 if __name__ == "__main__":
-    Path(sys.argv[1]).write_text(dumps(recipe()), encoding="utf-8")
+    Path(sys.argv[1]).write_text(dumps(recipe("night" in sys.argv[2:], next((v for v in sys.argv[2:] if v != "night"), ""))), encoding="utf-8")
